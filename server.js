@@ -29,6 +29,7 @@ app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h' }));
 app.use(loadUser);
 
 app.use('/', require('./routes/auth'));
+app.use('/', require('./routes/mobile'));
 app.use('/', require('./routes/api'));
 app.use('/', require('./routes/dashboard'));
 app.use('/', require('./routes/leads'));
