@@ -6,8 +6,34 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const { getDb, touchLead, logEvent, audit } = require('../db');
 const { nowISO, istDate, addDaysIST, istToISO, istDayRange } = require('../lib/util');
+const fs = require('fs');
+const path = require('path');
 const { canAccessLead } = require('../lib/auth');
 const { workspaceAccess } = require('../lib/plans');
+const { cleanMobile, validMobile, DATA_DIR } = (() => {
+  const u = require('../lib/util');
+  const dbm = require('../db');
+  return { cleanMobile: u.cleanMobile, validMobile: u.validMobile, DATA_DIR: dbm.DATA_DIR };
+})();
+
+// App call recordings (v2): additive table, created if missing. Files live
+// under DATA_DIR/app-recordings so they survive with the DB volume.
+function ensureRecordingTable(d) {
+  d.exec(`CREATE TABLE IF NOT EXISTS app_recordings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id INTEGER NOT NULL,
+    call_id INTEGER,
+    lead_id INTEGER,
+    user_id INTEGER NOT NULL,
+    file_name TEXT NOT NULL,
+    duration_sec INTEGER,
+    size_bytes INTEGER,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_app_rec_call ON app_recordings(call_id);
+  CREATE INDEX IF NOT EXISTS idx_app_rec_lead ON app_recordings(lead_id);`);
+}
+try { ensureRecordingTable(getDb()); } catch (e) { /* created lazily on first use */ }
 
 const r = express.Router();
 
@@ -38,7 +64,8 @@ function counts(d, u) {
   const callsToday = d.prepare("SELECT COUNT(*) c FROM calls WHERE user_id=? AND state='completed' AND saved_at>=? AND saved_at<?").get(u.id, d0, d1).c;
   const connectedToday = d.prepare(`SELECT COUNT(*) c FROM calls c JOIN statuses s ON s.id=c.status_id
     WHERE c.user_id=? AND c.state='completed' AND c.saved_at>=? AND c.saved_at<? AND s.counts_connected=1`).get(u.id, d0, d1).c;
-  return { pending, due_today: dueToday, overdue, my_leads: myLeads, calls_today: callsToday, connected_today: connectedToday };
+  const talkToday = d.prepare("SELECT COALESCE(SUM(duration_sec),0) s FROM calls WHERE user_id=? AND state='completed' AND saved_at>=? AND saved_at<?").get(u.id, d0, d1).s;
+  return { pending, due_today: dueToday, overdue, my_leads: myLeads, calls_today: callsToday, connected_today: connectedToday, talk_time_today: talkToday };
 }
 
 function leadRow(l) {
@@ -117,8 +144,10 @@ r.get('/api/mobile/leads/:id', jsonAuth, (req, res) => {
   const d = getDb(); const u = req.user;
   const lead = d.prepare(`${LEAD_SELECT} WHERE l.id=?`).get(Number(req.params.id));
   if (!lead || !canAccessLead(u, lead)) return res.status(404).json({ ok: false, error: 'not_found', msg: 'Lead not found.' });
+  ensureRecordingTable(d);
   const calls = d.prepare(`SELECT c.id, c.direction, c.state, c.remark, c.duration_sec, c.started_at, c.saved_at,
-      c.follow_up_at, s.name AS status_name, s.color AS status_color, un.name AS user_name
+      c.follow_up_at, s.name AS status_name, s.color AS status_color, un.name AS user_name,
+      (SELECT ar.id FROM app_recordings ar WHERE ar.call_id=c.id ORDER BY ar.id DESC LIMIT 1) AS recording_id
     FROM calls c LEFT JOIN statuses s ON s.id=c.status_id LEFT JOIN users un ON un.id=c.user_id
     WHERE c.lead_id=? AND c.state='completed' ORDER BY c.saved_at DESC LIMIT 20`).all(lead.id);
   const fus = d.prepare('SELECT id, due_at, done, note FROM follow_ups WHERE lead_id=? ORDER BY due_at DESC LIMIT 10').all(lead.id);
@@ -279,8 +308,16 @@ function sessionState(d, s) {
       LEFT JOIN statuses s2 ON s2.id=c.status_id
       WHERE c.lead_id=? AND c.state='completed' ORDER BY c.saved_at DESC LIMIT 1`).get(lead.id) || null;
   }
+  let campaignName = null; let gapSec = 3;
+  try {
+    const f = JSON.parse(s.filters || '{}');
+    campaignName = f.name || null;
+    if (Number.isFinite(f.gap_sec)) gapSec = Math.min(30, Math.max(0, f.gap_sec));
+  } catch (e) { /* old sessions */ }
   return {
     session_id: s.id,
+    campaign_name: campaignName,
+    gap_sec: gapSec,
     lead: lead ? leadRow(lead) : null,
     last_call: lastCall,
     remaining,
@@ -302,12 +339,19 @@ r.post('/api/mobile/dialer/start', jsonAuth, (req, res) => {
   else if ((req.body || {}).scope === 'unassigned') conds.push('assigned_to IS NULL');
   if ((req.body || {}).status_id) { conds.push('status_id=?'); args.push(Number(req.body.status_id)); }
   if ((req.body || {}).source) { conds.push('source=?'); args.push(String(req.body.source).trim()); }
+  if (['Hot', 'Warm', 'Cold'].includes((req.body || {}).priority)) { conds.push('priority=?'); args.push(req.body.priority); }
   const ids = d.prepare(`SELECT id FROM leads WHERE ${conds.join(' AND ')} ORDER BY last_activity_at ASC, id ASC LIMIT 500`)
     .all(...args).map((x) => x.id);
-  if (!ids.length) return res.status(400).json({ ok: false, error: 'no_leads', msg: 'No leads found for this filter.' });
+  if (!ids.length) return res.status(400).json({ ok: false, error: 'no_leads', msg: 'No leads found for this filter. Try a wider filter.' });
+  const gapRaw = parseInt((req.body || {}).gap_sec, 10);
+  const gapSec = Number.isFinite(gapRaw) ? Math.min(30, Math.max(0, gapRaw)) : 3;
   const sid = d.prepare(`INSERT INTO dialer_sessions (user_id, workspace_id, filters, queue, redial, attempts, stats, created_at)
     VALUES (?,?,?,?,?,?,?,?)`).run(u.id, u.workspace_id,
-    JSON.stringify({ status_id: (req.body || {}).status_id || '', source: (req.body || {}).source || '', via: 'app' }),
+    JSON.stringify({
+      name: String((req.body || {}).name || '').trim().slice(0, 80) || null,
+      status_id: (req.body || {}).status_id || '', source: (req.body || {}).source || '',
+      priority: (req.body || {}).priority || '', gap_sec: gapSec, via: 'app',
+    }),
     JSON.stringify(ids), '[]', '{}', JSON.stringify({ attempted: 0, connected: 0, followups: 0, skipped: 0 }), nowISO()).lastInsertRowid;
   const s = d.prepare('SELECT * FROM dialer_sessions WHERE id=?').get(sid);
   res.json({ ok: true, ...sessionState(d, s) });
@@ -387,6 +431,330 @@ r.post('/api/mobile/followups/:id/reschedule', jsonAuth, (req, res) => {
     d.prepare('UPDATE follow_ups SET due_at=? WHERE id=?').run(istToISO(date, '10:00'), f.id);
   }
   res.json({ ok: true, counts: counts(d, req.user) });
+});
+
+// ============================================================
+// v2 additions (22 Dec 2026): dashboard/reports, call history,
+// WhatsApp templates, add/edit lead, schedule follow-up, team
+// live view, lead sources, app call-recording upload/playback.
+// All additive; v1 app keeps working against these routes.
+// ============================================================
+
+function rangeBounds(range) {
+  const today = istDate();
+  if (range === 'week') {
+    const [s] = istDayRange(addDaysIST(today, -6));
+    const [, e] = istDayRange(today);
+    return [s, e];
+  }
+  if (range === 'month') {
+    const [s] = istDayRange(today.slice(0, 8) + '01');
+    const [, e] = istDayRange(today);
+    return [s, e];
+  }
+  return istDayRange(today); // today
+}
+
+function userStats(d, userId, t0, t1) {
+  const row = d.prepare(`SELECT COUNT(*) calls,
+      COALESCE(SUM(c.duration_sec),0) talk_sec,
+      SUM(CASE WHEN s.counts_connected=1 THEN 1 ELSE 0 END) connected,
+      SUM(CASE WHEN s.name='Converted' THEN 1 ELSE 0 END) converted
+    FROM calls c LEFT JOIN statuses s ON s.id=c.status_id
+    WHERE c.user_id=? AND c.state='completed' AND c.saved_at>=? AND c.saved_at<?`).get(userId, t0, t1);
+  const fus = d.prepare('SELECT COUNT(*) c FROM follow_ups WHERE user_id=? AND created_at>=? AND created_at<?').get(userId, t0, t1).c;
+  return {
+    calls: row.calls || 0,
+    connected: row.connected || 0,
+    talk_sec: row.talk_sec || 0,
+    converted: row.converted || 0,
+    followups_set: fus,
+  };
+}
+
+r.get('/api/mobile/dashboard', jsonAuth, (req, res) => {
+  const d = getDb(); const u = req.user;
+  const range = ['today', 'week', 'month'].includes(req.query.range) ? req.query.range : 'today';
+  const [t0, t1] = rangeBounds(range);
+  const mine = userStats(d, u.id, t0, t1);
+
+  // Status breakdown of my calls in range
+  const breakdown = d.prepare(`SELECT s.name, s.color, COUNT(*) c
+    FROM calls c JOIN statuses s ON s.id=c.status_id
+    WHERE c.user_id=? AND c.state='completed' AND c.saved_at>=? AND c.saved_at<?
+    GROUP BY s.id ORDER BY c DESC`).all(u.id, t0, t1);
+
+  // Last 7 days (IST) daily calls/connected for the mini chart
+  const daily = [];
+  for (let i = 6; i >= 0; i--) {
+    const date = addDaysIST(istDate(), -i);
+    const [s, e] = istDayRange(date);
+    const row = d.prepare(`SELECT COUNT(*) calls,
+        SUM(CASE WHEN st.counts_connected=1 THEN 1 ELSE 0 END) connected
+      FROM calls c LEFT JOIN statuses st ON st.id=c.status_id
+      WHERE c.user_id=? AND c.state='completed' AND c.saved_at>=? AND c.saved_at<?`).get(u.id, s, e);
+    daily.push({ date, calls: row.calls || 0, connected: row.connected || 0 });
+  }
+
+  let team = null;
+  if (u.role !== 'employee') {
+    const users = d.prepare('SELECT id, name, role, last_active_at FROM users WHERE workspace_id=? AND active=1 ORDER BY name').all(u.workspace_id);
+    team = users.map((x) => {
+      const st = userStats(d, x.id, t0, t1);
+      const onCall = d.prepare(`SELECT l.name AS lead_name FROM calls c JOIN leads l ON l.id=c.lead_id
+        WHERE c.user_id=? AND c.state='started' ORDER BY c.started_at DESC LIMIT 1`).get(x.id);
+      return {
+        id: x.id, name: x.name, role: x.role, last_active_at: x.last_active_at,
+        on_call: !!onCall, on_call_lead: onCall ? onCall.lead_name : null, ...st,
+      };
+    }).sort((a, b) => b.calls - a.calls);
+  }
+
+  res.json({ ok: true, range, mine, breakdown, daily, team, counts: counts(d, u) });
+});
+
+// Call history (mine, or team for manager/admin; optional user_id filter)
+r.get('/api/mobile/calls', jsonAuth, (req, res) => {
+  const d = getDb(); const u = req.user;
+  ensureRecordingTable(d);
+  const [t0, t1] = rangeBounds(['today', 'week', 'month', 'all'].includes(req.query.range) ? req.query.range : 'week');
+  const conds = ["c.state='completed'", 'l.workspace_id=?'];
+  const args = [u.workspace_id];
+  if (req.query.range !== 'all') { conds.push('c.saved_at>=? AND c.saved_at<?'); args.push(t0, t1); }
+  if (u.role === 'employee' || req.query.scope !== 'team') { conds.push('c.user_id=?'); args.push(u.id); }
+  if (req.query.user_id && u.role !== 'employee') { conds.push('c.user_id=?'); args.push(Number(req.query.user_id)); }
+  const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
+  const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+  const where = conds.join(' AND ');
+  const total = d.prepare(`SELECT COUNT(*) c FROM calls c JOIN leads l ON l.id=c.lead_id WHERE ${where}`).get(...args).c;
+  const rows = d.prepare(`SELECT c.id, c.lead_id, c.direction, c.remark, c.duration_sec, c.started_at, c.saved_at,
+      c.follow_up_at, l.name AS lead_name, l.mobile AS lead_mobile,
+      s.name AS status_name, s.color AS status_color, un.name AS user_name,
+      (SELECT ar.id FROM app_recordings ar WHERE ar.call_id=c.id ORDER BY ar.id DESC LIMIT 1) AS recording_id
+    FROM calls c JOIN leads l ON l.id=c.lead_id
+    LEFT JOIN statuses s ON s.id=c.status_id LEFT JOIN users un ON un.id=c.user_id
+    WHERE ${where} ORDER BY c.saved_at DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
+  res.json({ ok: true, total, calls: rows });
+});
+
+// WhatsApp templates + send log (message itself goes via wa.me from the phone)
+r.get('/api/mobile/templates', jsonAuth, (req, res) => {
+  const d = getDb();
+  const rows = d.prepare('SELECT id, name, body FROM whatsapp_templates WHERE workspace_id=? AND active=1 ORDER BY name')
+    .all(req.user.workspace_id);
+  res.json({ ok: true, templates: rows });
+});
+
+r.post('/api/mobile/leads/:id/whatsapp-log', jsonAuth, (req, res) => {
+  const d = getDb(); const u = req.user;
+  const lead = d.prepare('SELECT * FROM leads WHERE id=?').get(Number(req.params.id));
+  if (!canAccessLead(u, lead)) return res.status(404).json({ ok: false, error: 'not_found', msg: 'Lead not found.' });
+  const templateId = (req.body || {}).template_id ? Number(req.body.template_id) : null;
+  const message = String((req.body || {}).message || '').slice(0, 2000) || null;
+  d.prepare('INSERT INTO whatsapp_logs (lead_id, user_id, template_id, message, created_at) VALUES (?,?,?,?,?)')
+    .run(lead.id, u.id, templateId, message, nowISO());
+  logEvent(d, lead.id, u.id, 'whatsapp', 'WhatsApp message sent from the app');
+  touchLead(d, lead.id);
+  res.json({ ok: true });
+});
+
+// Distinct lead sources (campaign filter)
+r.get('/api/mobile/sources', jsonAuth, (req, res) => {
+  const d = getDb();
+  const rows = d.prepare(`SELECT source, COUNT(*) c FROM leads
+    WHERE workspace_id=? AND source IS NOT NULL AND source<>''
+    GROUP BY source ORDER BY c DESC LIMIT 50`).all(req.user.workspace_id);
+  res.json({ ok: true, sources: rows });
+});
+
+// Team live view (manager/admin)
+r.get('/api/mobile/team', jsonAuth, (req, res) => {
+  const d = getDb(); const u = req.user;
+  if (u.role === 'employee') return res.status(403).json({ ok: false, error: 'forbidden', msg: 'Team view is for managers and admins.' });
+  const [t0, t1] = istDayRange(istDate());
+  const users = d.prepare('SELECT id, name, email, role, last_active_at FROM users WHERE workspace_id=? AND active=1 ORDER BY name').all(u.workspace_id);
+  const team = users.map((x) => {
+    const st = userStats(d, x.id, t0, t1);
+    const onCall = d.prepare(`SELECT l.name AS lead_name, c.started_at FROM calls c JOIN leads l ON l.id=c.lead_id
+      WHERE c.user_id=? AND c.state='started' ORDER BY c.started_at DESC LIMIT 1`).get(x.id);
+    const myLeads = d.prepare('SELECT COUNT(*) c FROM leads WHERE workspace_id=? AND assigned_to=?').get(u.workspace_id, x.id).c;
+    return {
+      id: x.id, name: x.name, email: x.email, role: x.role, last_active_at: x.last_active_at,
+      on_call: !!onCall, on_call_lead: onCall ? onCall.lead_name : null,
+      on_call_since: onCall ? onCall.started_at : null, my_leads: myLeads, ...st,
+    };
+  });
+  res.json({ ok: true, team });
+});
+
+// Users list for assignment picker (manager/admin; employees get just self)
+r.get('/api/mobile/users', jsonAuth, (req, res) => {
+  const d = getDb(); const u = req.user;
+  if (u.role === 'employee') return res.json({ ok: true, users: [{ id: u.id, name: u.name, role: u.role }] });
+  const rows = d.prepare('SELECT id, name, role FROM users WHERE workspace_id=? AND active=1 ORDER BY name').all(u.workspace_id);
+  res.json({ ok: true, users: rows });
+});
+
+// Add lead from the app
+r.post('/api/mobile/leads', jsonAuth, (req, res) => {
+  const d = getDb(); const u = req.user;
+  const b = req.body || {};
+  const name = String(b.name || '').trim();
+  const mobile = cleanMobile(b.mobile);
+  if (!name) return res.status(400).json({ ok: false, error: 'no_name', msg: 'Please enter the lead name.' });
+  if (!validMobile(mobile)) return res.status(400).json({ ok: false, error: 'bad_mobile', msg: 'Please enter a valid 10-digit mobile number.' });
+  const dup = d.prepare('SELECT id, name FROM leads WHERE workspace_id=? AND mobile=?').get(u.workspace_id, mobile);
+  if (dup && !b.force) {
+    return res.status(409).json({
+      ok: false, error: 'duplicate', msg: `This number already exists as "${dup.name}".`,
+      existing: { id: dup.id, name: dup.name },
+    });
+  }
+  let assignedTo = u.id;
+  if (b.assigned_to && u.role !== 'employee') {
+    const target = d.prepare('SELECT id FROM users WHERE id=? AND workspace_id=? AND active=1').get(Number(b.assigned_to), u.workspace_id);
+    if (target) assignedTo = target.id;
+  }
+  let statusId = b.status_id ? Number(b.status_id) : null;
+  if (statusId && !d.prepare('SELECT id FROM statuses WHERE id=? AND workspace_id=?').get(statusId, u.workspace_id)) statusId = null;
+  if (!statusId) {
+    const first = d.prepare('SELECT id FROM statuses WHERE workspace_id=? ORDER BY sort LIMIT 1').get(u.workspace_id);
+    statusId = first ? first.id : null;
+  }
+  const priority = ['Hot', 'Warm', 'Cold'].includes(b.priority) ? b.priority : 'Warm';
+  const now = nowISO();
+  const id = d.prepare(`INSERT INTO leads (workspace_id, name, mobile, alt_mobile, email, city, source,
+      status_id, assigned_to, priority, created_by, created_at, updated_at, last_activity_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    u.workspace_id, name, mobile,
+    b.alt_mobile ? cleanMobile(b.alt_mobile) : null,
+    String(b.email || '').trim() || null,
+    String(b.city || '').trim() || null,
+    String(b.source || '').trim() || 'App',
+    statusId, assignedTo, priority, u.id, now, now, now).lastInsertRowid;
+  logEvent(d, id, u.id, 'created', 'Lead added from the app');
+  const lead = d.prepare(`${LEAD_SELECT} WHERE l.id=?`).get(id);
+  res.json({ ok: true, lead: leadRow(lead) });
+});
+
+// Edit lead from the app
+r.post('/api/mobile/leads/:id/update', jsonAuth, (req, res) => {
+  const d = getDb(); const u = req.user;
+  const lead = d.prepare('SELECT * FROM leads WHERE id=?').get(Number(req.params.id));
+  if (!canAccessLead(u, lead)) return res.status(404).json({ ok: false, error: 'not_found', msg: 'Lead not found.' });
+  const b = req.body || {};
+  const sets = []; const args = [];
+  if (b.name !== undefined) {
+    const name = String(b.name || '').trim();
+    if (!name) return res.status(400).json({ ok: false, error: 'no_name', msg: 'Name cannot be empty.' });
+    sets.push('name=?'); args.push(name);
+  }
+  if (b.mobile !== undefined) {
+    const mobile = cleanMobile(b.mobile);
+    if (!validMobile(mobile)) return res.status(400).json({ ok: false, error: 'bad_mobile', msg: 'Please enter a valid 10-digit mobile number.' });
+    sets.push('mobile=?'); args.push(mobile);
+  }
+  if (b.alt_mobile !== undefined) { sets.push('alt_mobile=?'); args.push(b.alt_mobile ? cleanMobile(b.alt_mobile) : null); }
+  if (b.email !== undefined) { sets.push('email=?'); args.push(String(b.email || '').trim() || null); }
+  if (b.city !== undefined) { sets.push('city=?'); args.push(String(b.city || '').trim() || null); }
+  if (b.source !== undefined) { sets.push('source=?'); args.push(String(b.source || '').trim() || null); }
+  if (['Hot', 'Warm', 'Cold'].includes(b.priority)) { sets.push('priority=?'); args.push(b.priority); }
+  if (b.status_id) {
+    const st = d.prepare('SELECT * FROM statuses WHERE id=? AND workspace_id=?').get(Number(b.status_id), u.workspace_id);
+    if (st && lead.status_id !== st.id) {
+      sets.push('status_id=?'); args.push(st.id);
+      const oldSt = lead.status_id ? d.prepare('SELECT name FROM statuses WHERE id=?').get(lead.status_id) : null;
+      logEvent(d, lead.id, u.id, 'status', `Status: ${oldSt ? oldSt.name : '—'} → ${st.name} (from the app)`);
+    }
+  }
+  if (b.assigned_to && u.role !== 'employee') {
+    const target = d.prepare('SELECT id, name FROM users WHERE id=? AND workspace_id=? AND active=1').get(Number(b.assigned_to), u.workspace_id);
+    if (target && lead.assigned_to !== target.id) {
+      sets.push('assigned_to=?'); args.push(target.id);
+      logEvent(d, lead.id, u.id, 'assign', `Assigned to ${target.name} (from the app)`);
+    }
+  }
+  if (sets.length) {
+    sets.push('updated_at=?'); args.push(nowISO());
+    d.prepare(`UPDATE leads SET ${sets.join(', ')} WHERE id=?`).run(...args, lead.id);
+    touchLead(d, lead.id);
+  }
+  const fresh = d.prepare(`${LEAD_SELECT} WHERE l.id=?`).get(lead.id);
+  res.json({ ok: true, lead: leadRow(fresh) });
+});
+
+// Schedule a follow-up directly (date + optional time, IST)
+r.post('/api/mobile/leads/:id/followup', jsonAuth, (req, res) => {
+  const d = getDb(); const u = req.user;
+  const lead = d.prepare('SELECT * FROM leads WHERE id=?').get(Number(req.params.id));
+  if (!canAccessLead(u, lead)) return res.status(404).json({ ok: false, error: 'not_found', msg: 'Lead not found.' });
+  const b = req.body || {};
+  let dueAt = null;
+  if (b.due_at) {
+    const t = new Date(b.due_at);
+    if (!Number.isNaN(t.getTime())) dueAt = t.toISOString();
+  } else if (/^\d{4}-\d{2}-\d{2}$/.test(String(b.date || ''))) {
+    const time = /^\d{2}:\d{2}$/.test(String(b.time || '')) ? b.time : '10:00';
+    dueAt = istToISO(b.date, time);
+  }
+  if (!dueAt) return res.status(400).json({ ok: false, error: 'no_date', msg: 'Please choose a follow-up date.' });
+  const note = String(b.note || '').trim() || null;
+  const id = d.prepare('INSERT INTO follow_ups (lead_id, user_id, due_at, note, created_at) VALUES (?,?,?,?,?)')
+    .run(lead.id, u.id, dueAt, note, nowISO()).lastInsertRowid;
+  logEvent(d, lead.id, u.id, 'followup', 'Follow-up scheduled from the app');
+  touchLead(d, lead.id);
+  res.json({ ok: true, follow_up_id: id, due_at: dueAt, counts: counts(d, u) });
+});
+
+// Upcoming follow-ups for reminder scheduling on the phone (next 7 days)
+r.get('/api/mobile/reminders', jsonAuth, (req, res) => {
+  const d = getDb();
+  const rows = d.prepare(`SELECT f.id, f.lead_id, f.due_at, f.note, l.name AS lead_name, l.mobile AS lead_mobile
+    FROM follow_ups f JOIN leads l ON l.id=f.lead_id
+    WHERE f.user_id=? AND f.done=0 AND f.due_at>=? AND f.due_at<?
+    ORDER BY f.due_at ASC LIMIT 100`)
+    .all(req.user.id, new Date(Date.now() - 3600e3).toISOString(), new Date(Date.now() + 7 * 86400e3).toISOString());
+  res.json({ ok: true, reminders: rows });
+});
+
+// ---- App call recording upload / playback ----
+// The phone records with the microphone (legitimate API only). What is
+// captured depends on the phone: the caller's own voice always, the
+// customer's voice only if the mic can hear it (e.g. speakerphone).
+r.post('/api/mobile/calls/:id/recording', jsonAuth, (req, res) => {
+  const d = getDb(); const u = req.user;
+  ensureRecordingTable(d);
+  const call = d.prepare('SELECT * FROM calls WHERE id=?').get(Number(req.params.id));
+  if (!call || call.user_id !== u.id) {
+    return res.status(404).json({ ok: false, error: 'not_found', msg: 'Call not found.' });
+  }
+  const b64 = String((req.body || {}).audio_base64 || '');
+  if (!b64) return res.status(400).json({ ok: false, error: 'no_audio', msg: 'No recording data received.' });
+  let buf;
+  try { buf = Buffer.from(b64, 'base64'); } catch (e) { buf = null; }
+  if (!buf || buf.length < 1000) return res.status(400).json({ ok: false, error: 'bad_audio', msg: 'Recording data looks empty.' });
+  if (buf.length > 12 * 1024 * 1024) return res.status(413).json({ ok: false, error: 'too_big', msg: 'Recording is too large to upload.' });
+  const dir = path.join(DATA_DIR, 'app-recordings');
+  fs.mkdirSync(dir, { recursive: true });
+  const fileName = `call-${call.id}-${Date.now()}.m4a`;
+  fs.writeFileSync(path.join(dir, fileName), buf);
+  const dur = Math.max(0, parseInt((req.body || {}).duration_sec, 10) || 0) || null;
+  const id = d.prepare(`INSERT INTO app_recordings (workspace_id, call_id, lead_id, user_id, file_name, duration_sec, size_bytes, created_at)
+    VALUES (?,?,?,?,?,?,?,?)`).run(u.workspace_id, call.id, call.lead_id, u.id, fileName, dur, buf.length, nowISO()).lastInsertRowid;
+  res.json({ ok: true, recording_id: id });
+});
+
+r.get('/api/mobile/recordings/:id/audio', jsonAuth, (req, res) => {
+  const d = getDb(); const u = req.user;
+  ensureRecordingTable(d);
+  const rec = d.prepare('SELECT * FROM app_recordings WHERE id=?').get(Number(req.params.id));
+  if (!rec || rec.workspace_id !== u.workspace_id) return res.status(404).json({ ok: false, msg: 'Recording not found.' });
+  if (u.role === 'employee' && rec.user_id !== u.id) return res.status(403).json({ ok: false, msg: 'You can only play your own recordings.' });
+  const file = path.join(DATA_DIR, 'app-recordings', path.basename(rec.file_name));
+  if (!fs.existsSync(file)) return res.status(404).json({ ok: false, msg: 'Recording file is missing on the server.' });
+  res.setHeader('Content-Type', 'audio/mp4');
+  res.setHeader('Content-Length', fs.statSync(file).size);
+  fs.createReadStream(file).pipe(res);
 });
 
 module.exports = r;
