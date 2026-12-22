@@ -35,6 +35,67 @@ function ensureRecordingTable(d) {
 }
 try { ensureRecordingTable(getDb()); } catch (e) { /* created lazily on first use */ }
 
+// Synced phone call log (v2.1): additive table, created if missing. The app
+// reads the phone's own call log (READ_CALL_LOG permission — no default
+// dialer role needed) and syncs entries here, deduped per user.
+function ensureCallLogTable(d) {
+  d.exec(`CREATE TABLE IF NOT EXISTS app_call_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    lead_id INTEGER,
+    number TEXT NOT NULL,
+    number10 TEXT NOT NULL,
+    type TEXT NOT NULL,
+    started_at_ms INTEGER NOT NULL,
+    started_at TEXT NOT NULL,
+    duration_sec INTEGER NOT NULL DEFAULT 0,
+    dedupe_key TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(user_id, dedupe_key)
+  );
+  CREATE INDEX IF NOT EXISTS idx_app_call_log_user_time ON app_call_log(user_id, started_at_ms);
+  CREATE INDEX IF NOT EXISTS idx_app_call_log_ws ON app_call_log(workspace_id, started_at_ms);`);
+}
+try { ensureCallLogTable(getDb()); } catch (e) { /* created lazily on first use */ }
+
+const CALL_LOG_TYPES = ['incoming', 'outgoing', 'missed', 'rejected', 'blocked', 'voicemail', 'answered_externally'];
+
+// Automatic phone-call statistics from the synced call log.
+// connected = talked (duration > 0); missed = missed type;
+// not_connected = everything else that never connected (no answer, busy,
+// rejected, blocked...). Ranges are IST calendar ranges, same as dashboard.
+function callLogStats(d, userId, t0, t1) {
+  ensureCallLogTable(d);
+  const row = d.prepare(`SELECT COUNT(*) total,
+      COALESCE(SUM(duration_sec),0) talk_sec,
+      SUM(CASE WHEN duration_sec>0 THEN 1 ELSE 0 END) connected,
+      SUM(CASE WHEN type='missed' THEN 1 ELSE 0 END) missed,
+      SUM(CASE WHEN type='incoming' THEN 1 ELSE 0 END) incoming,
+      SUM(CASE WHEN type='outgoing' THEN 1 ELSE 0 END) outgoing,
+      SUM(CASE WHEN type='rejected' THEN 1 ELSE 0 END) rejected,
+      MAX(started_at) last_call_at
+    FROM app_call_log
+    WHERE user_id=? AND started_at>=? AND started_at<?`).get(userId, t0, t1);
+  const total = row.total || 0;
+  const connected = row.connected || 0;
+  const missed = row.missed || 0;
+  const lastSync = d.prepare('SELECT MAX(created_at) c FROM app_call_log WHERE user_id=?').get(userId).c;
+  return {
+    total,
+    connected,
+    not_connected: Math.max(0, total - connected - missed),
+    missed,
+    incoming: row.incoming || 0,
+    outgoing: row.outgoing || 0,
+    rejected: row.rejected || 0,
+    talk_sec: row.talk_sec || 0,
+    last_call_at: row.last_call_at || null,
+    last_synced_at: lastSync || null,
+  };
+}
+
+
 const r = express.Router();
 
 function jsonAuth(req, res, next) {
@@ -505,12 +566,13 @@ r.get('/api/mobile/dashboard', jsonAuth, (req, res) => {
         WHERE c.user_id=? AND c.state='started' ORDER BY c.started_at DESC LIMIT 1`).get(x.id);
       return {
         id: x.id, name: x.name, role: x.role, last_active_at: x.last_active_at,
-        on_call: !!onCall, on_call_lead: onCall ? onCall.lead_name : null, ...st,
+        on_call: !!onCall, on_call_lead: onCall ? onCall.lead_name : null,
+        call_log: callLogStats(d, x.id, t0, t1), ...st,
       };
     }).sort((a, b) => b.calls - a.calls);
   }
 
-  res.json({ ok: true, range, mine, breakdown, daily, team, counts: counts(d, u) });
+  res.json({ ok: true, range, mine, call_log: callLogStats(d, u.id, t0, t1), breakdown, daily, team, counts: counts(d, u) });
 });
 
 // Call history (mine, or team for manager/admin; optional user_id filter)
@@ -755,6 +817,92 @@ r.get('/api/mobile/recordings/:id/audio', jsonAuth, (req, res) => {
   res.setHeader('Content-Type', 'audio/mp4');
   res.setHeader('Content-Length', fs.statSync(file).size);
   fs.createReadStream(file).pipe(res);
+});
+
+
+// ---- Phone call-log sync + automatic statistics (v2.1) ----
+// The app sends entries from the phone's own call log. Dedupe key is
+// number10|started_at_ms|type per user, so re-sending is always safe.
+// Numbers are matched to CRM leads in the same workspace (mobile or
+// alt_mobile), preferring a lead assigned to the syncing user.
+r.post('/api/mobile/call-log/sync', jsonAuth, (req, res) => {
+  const d = getDb(); const u = req.user;
+  ensureCallLogTable(d);
+  const entries = Array.isArray((req.body || {}).entries) ? req.body.entries : null;
+  if (!entries) return res.status(400).json({ ok: false, error: 'no_entries', msg: 'No call log entries received.' });
+  if (entries.length > 500) return res.status(400).json({ ok: false, error: 'too_many', msg: 'Please sync at most 500 entries at a time.' });
+  const now = nowISO();
+  const maxMs = Date.now() + 86400e3; // tolerate small clock differences
+  const findLead = d.prepare(`SELECT id FROM leads WHERE workspace_id=? AND (mobile=? OR alt_mobile=?)
+    ORDER BY (assigned_to=?) DESC, id ASC LIMIT 1`);
+  const insert = d.prepare(`INSERT OR IGNORE INTO app_call_log
+    (workspace_id, user_id, lead_id, number, number10, type, started_at_ms, started_at, duration_sec, dedupe_key, created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+  let inserted = 0; let duplicates = 0; let skipped = 0; let matched = 0;
+  const tx = d.transaction((rows) => {
+    for (const e of rows) {
+      const type = String((e || {}).type || '').toLowerCase();
+      const startedMs = Math.floor(Number((e || {}).started_at_ms));
+      const digits = String((e || {}).number || '').replace(/\D/g, '');
+      if (!CALL_LOG_TYPES.includes(type) || !Number.isFinite(startedMs) || startedMs <= 0 ||
+          startedMs > maxMs || digits.length < 7) { skipped++; continue; }
+      const number10 = digits.slice(-10);
+      const duration = Math.min(86400, Math.max(0, Math.floor(Number(e.duration_sec) || 0)));
+      const lead = number10.length === 10 ? findLead.get(u.workspace_id, number10, number10, u.id) : null;
+      const info = insert.run(
+        u.workspace_id, u.id, lead ? lead.id : null,
+        String(e.number).slice(0, 32), number10, type,
+        startedMs, new Date(startedMs).toISOString(), duration,
+        `${number10}|${startedMs}|${type}`, now);
+      if (info.changes > 0) { inserted++; if (lead) matched++; } else duplicates++;
+    }
+  });
+  tx(entries);
+  const last = d.prepare('SELECT MAX(started_at_ms) m FROM app_call_log WHERE user_id=?').get(u.id).m;
+  res.json({ ok: true, inserted, duplicates, skipped, matched_leads: matched, last_started_at_ms: last || null });
+});
+
+// Automatic statistics: total / connected / not connected / missed /
+// incoming / outgoing / total talk time (today | week | month, IST).
+// Managers/admins may pass scope=team or user_id for a team member.
+r.get('/api/mobile/call-log/stats', jsonAuth, (req, res) => {
+  const d = getDb(); const u = req.user;
+  const range = ['today', 'week', 'month'].includes(req.query.range) ? req.query.range : 'today';
+  const [t0, t1] = rangeBounds(range);
+  let targetId = u.id;
+  if (req.query.user_id && u.role !== 'employee') {
+    const target = d.prepare('SELECT id FROM users WHERE id=? AND workspace_id=?').get(Number(req.query.user_id), u.workspace_id);
+    if (target) targetId = target.id;
+  }
+  res.json({ ok: true, range, user_id: targetId, stats: callLogStats(d, targetId, t0, t1) });
+});
+
+// Synced call-log entries, newest first, with matched lead if any.
+r.get('/api/mobile/call-log', jsonAuth, (req, res) => {
+  const d = getDb(); const u = req.user;
+  ensureCallLogTable(d);
+  const range = ['today', 'week', 'month', 'all'].includes(req.query.range) ? req.query.range : 'week';
+  const conds = ['cl.workspace_id=?'];
+  const args = [u.workspace_id];
+  if (u.role === 'employee' || req.query.scope !== 'team') { conds.push('cl.user_id=?'); args.push(u.id); }
+  if (req.query.user_id && u.role !== 'employee') { conds.push('cl.user_id=?'); args.push(Number(req.query.user_id)); }
+  if (range !== 'all') {
+    const [t0, t1] = rangeBounds(range);
+    conds.push('cl.started_at>=? AND cl.started_at<?'); args.push(t0, t1);
+  }
+  if (CALL_LOG_TYPES.includes(String(req.query.type || ''))) { conds.push('cl.type=?'); args.push(req.query.type); }
+  const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
+  const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+  const where = conds.join(' AND ');
+  const total = d.prepare(`SELECT COUNT(*) c FROM app_call_log cl WHERE ${where}`).get(...args).c;
+  const rows = d.prepare(`SELECT cl.id, cl.lead_id, cl.number, cl.number10, cl.type,
+      cl.started_at_ms, cl.started_at, cl.duration_sec, cl.user_id,
+      l.name AS lead_name, un.name AS user_name
+    FROM app_call_log cl
+    LEFT JOIN leads l ON l.id=cl.lead_id
+    LEFT JOIN users un ON un.id=cl.user_id
+    WHERE ${where} ORDER BY cl.started_at_ms DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
+  res.json({ ok: true, total, entries: rows });
 });
 
 module.exports = r;
