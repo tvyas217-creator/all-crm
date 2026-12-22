@@ -45,13 +45,13 @@ app.use('/', require('./routes/super'));
 
 app.use((req, res) => {
   if (!req.user) return res.redirect('/login');
-  res.status(404).send('<p style="font-family:sans-serif;padding:30px">Page not found. <a href="/">Home →</a></p>');
+  res.status(404).send('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found · All CRM</title></head><body style="font-family:system-ui,sans-serif;background:#f4f6fb;color:#0f172a;display:grid;place-items:center;min-height:100vh;margin:0"><div style="text-align:center;padding:30px"><div style="font-size:52px;font-weight:800;color:#059669">404</div><h1 style="font-size:20px;margin:8px 0">Page not found</h1><p style="color:#64748b">The page you are looking for does not exist.</p><p><a href="/" style="display:inline-block;background:#059669;color:#fff;padding:11px 22px;border-radius:10px;text-decoration:none;font-weight:700">Go to Dashboard</a></p></div></body></html>');
 });
 
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   console.error(err);
-  res.status(500).send('<p style="font-family:sans-serif;padding:30px">Something went wrong (server error). Please try again in a little while. <a href="/">Home →</a></p>');
+  res.status(500).send('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Something went wrong · All CRM</title></head><body style="font-family:system-ui,sans-serif;background:#f4f6fb;color:#0f172a;display:grid;place-items:center;min-height:100vh;margin:0"><div style="text-align:center;padding:30px"><div style="font-size:52px;font-weight:800;color:#dc2626">500</div><h1 style="font-size:20px;margin:8px 0">Something went wrong</h1><p style="color:#64748b">A server error occurred. Please try again in a little while.</p><p><a href="/" style="display:inline-block;background:#059669;color:#fff;padding:11px 22px;border-radius:10px;text-decoration:none;font-weight:700">Go to Dashboard</a></p></div></body></html>');
 });
 
 const PORT = process.env.PORT || 3000;

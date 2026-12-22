@@ -9,7 +9,7 @@ const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { getDb, audit } = require('../db');
 const { esc, nowISO, fmtD, fmtDT, timeAgo } = require('../lib/util');
-const { CSS, info, INFO_JS } = require('../lib/layout');
+const { CSS, info, INFO_JS, icon, avatar, pageHead, emptyState } = require('../lib/layout');
 const { currentSub, subExpired, daysLeft, assignPlan, userCount, leadCount } = require('../lib/plans');
 
 const r = express.Router();
@@ -34,24 +34,26 @@ function superPage(req, { title, body, active = '' }) {
   const flash = req.session ? req.session.flash : null;
   if (req.session) req.session.flash = null;
   const sa = req.super;
-  const nav = sa ? `<div class="rowflex" style="margin-bottom:14px">
-    <a class="btn sm ${active === 'dash' ? '' : 'ghost'}" href="/super">🏠 Dashboard</a>
-    <a class="btn sm ${active === 'clients' ? '' : 'ghost'}" href="/super/clients">🏢 Clients</a>
-    <a class="btn sm ${active === 'plans' ? '' : 'ghost'}" href="/super/plans">💳 Plans</a>
-    <a class="btn sm ${active === 'pwd' ? '' : 'ghost'}" href="/super/password">🔑 My Password</a>
-  </div>` : '';
+  const navItems = [
+    ['dash', '/super', 'home', 'Dashboard'],
+    ['clients', '/super/clients', 'leads', 'Clients'],
+    ['plans', '/super/plans', 'chart', 'Plans'],
+    ['pwd', '/super/password', 'settings', 'My Password'],
+  ];
+  const nav = sa ? `<nav class="tabs">${navItems.map(([k, href, ic, label]) => `<a href="${href}" class="${active === k ? 'on' : ''}"><span class="rowflex" style="gap:7px;flex-wrap:nowrap">${icon(ic, 17)}${label}</span></a>`).join('')}</nav>` : '';
+  const flashHtml = flash ? `<div class="flash ${flash.type === 'err' ? 'err' : 'ok'}"${sa ? '' : ' style="position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:99;width:min(520px,92vw);box-shadow:var(--shadow-lg)"'}>${esc(flash.msg)}</div>` : '';
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${esc(title)} · All CRM Super Admin</title>
-<meta name="theme-color" content="#0b7a56">
+<meta name="theme-color" content="#0c1a33">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <style>${CSS}</style></head><body>
-<div class="topbar"><a class="logo" href="/super"><span class="dot">👑</span>All CRM · Super Admin</a><div class="sp"></div>
-${sa ? `<div class="who">${esc(sa.name)}<small>${esc(sa.email)}</small></div>
-<form method="post" action="/super/logout" style="margin:0"><button class="btn sm ghost" type="submit">Logout</button></form>` : ''}
-</div>
-<main class="main" style="margin-left:auto">
-${flash ? `<div class="flash ${flash.type === 'err' ? 'err' : 'ok'}">${esc(flash.msg)}</div>` : ''}
+${sa ? `<div class="topbar" style="left:0"><a class="logo" href="/super" style="display:flex"><span class="dot">A</span>All CRM</a><span class="chip" style="background:#7c3aed">Super Admin</span><div class="sp"></div>
+<div class="who"><div><span class="nm">${esc(sa.name)}</span><small>${esc(sa.email)}</small></div>${avatar(sa.name)}</div>
+<form method="post" action="/super/logout" style="margin:0"><button class="btn sm ghost" type="submit">Logout</button></form>
+</div>` : ''}
+<main class="main" style="${sa ? 'margin:0 auto' : 'padding:0;max-width:none;margin:0'}">
+${flashHtml}
 ${nav}
 ${body}
 </main><script>${INFO_JS}</script></body></html>`;
@@ -65,15 +67,28 @@ function saudit(req, wsId, action, detail) {
 // ---------- login / logout ----------
 r.get('/super/login', (req, res) => {
   if (req.super) return res.redirect('/super');
-  const body = `<div class="loginwrap"><div class="card">
-  <h1 style="text-align:center">👑 Super Admin</h1>
-  <p class="mut center">Owner only — control of all companies, plans and subscriptions.</p>
-  <form method="post" action="/super/login">
-    <label>Email</label><input type="email" name="email" required autocomplete="username" placeholder="owner@allcrm.local">
-    <label>Password</label><input type="password" name="password" required autocomplete="current-password" placeholder="••••••••">
-    <p style="margin-top:16px"><button class="btn block" type="submit">Log In</button></p>
-  </form>
-  <p class="small center" style="margin-top:10px"><a href="/login">← Company user login</a></p>
+  const feat = (ic, t, s) => `<div class="authfeat"><span class="fic">${icon(ic, 18)}</span><div><b>${t}</b>${s}</div></div>`;
+  const body = `<div class="authwrap"><div class="authgrid">
+  <div class="authside">
+    <a class="logo" href="/super/login"><span class="dot">A</span>All CRM</a>
+    <h2>Owner control for every company on All CRM.</h2>
+    <p>Approve signups, manage plans and subscriptions, and keep every client running — from one panel.</p>
+    ${feat('check', 'Approve new companies', 'Start their free 3-day Trial with one click.')}
+    ${feat('chart', 'Plans & renewals', 'Assign, renew or extend any company\'s plan.')}
+    ${feat('leads', 'Full client overview', 'Team size, leads, expiry and last activity at a glance.')}
+    <div class="foot">Super Admin access is for the product owner only.</div>
+  </div>
+  <div class="authcard">
+    <span class="chip" style="background:#7c3aed">Super Admin</span>
+    <h1 style="margin-top:12px">Welcome back</h1>
+    <p class="mut" style="margin-top:0">Log in to control all companies, plans and subscriptions.</p>
+    <form method="post" action="/super/login">
+      <label for="sa_email">Email</label><input id="sa_email" type="email" name="email" required autocomplete="username" placeholder="owner@allcrm.local">
+      <label for="sa_pass">Password</label><input id="sa_pass" type="password" name="password" required autocomplete="current-password" placeholder="••••••••">
+      <p style="margin-top:18px"><button class="btn block lg" type="submit">Log In</button></p>
+    </form>
+    <p class="small center" style="margin-top:14px"><a href="/login">← Company user login</a></p>
+  </div>
   </div></div>`;
   res.send(superPage(req, { title: 'Super Admin Login', body }));
 });
@@ -98,12 +113,17 @@ r.post('/super/logout', (req, res) => {
 
 // ---------- shared client-row shaping ----------
 function derivedStatus(ws, sub) {
-  if (ws.status === 'pending') return { key: 'pending', label: '⏳ Pending Approval' };
-  if (ws.status === 'rejected') return { key: 'rejected', label: '❌ Rejected' };
-  if (ws.status === 'suspended') return { key: 'suspended', label: '⛔ Suspended' };
-  if (subExpired(sub)) return { key: 'expired', label: '⌛ Plan Expired' };
-  if (sub && sub.plan_name === 'Trial') return { key: 'trial', label: '🧪 Trial' };
-  return { key: 'active', label: '✅ Active' };
+  if (ws.status === 'pending') return { key: 'pending', label: 'Pending Approval' };
+  if (ws.status === 'rejected') return { key: 'rejected', label: 'Rejected' };
+  if (ws.status === 'suspended') return { key: 'suspended', label: 'Suspended' };
+  if (subExpired(sub)) return { key: 'expired', label: 'Plan Expired' };
+  if (sub && sub.plan_name === 'Trial') return { key: 'trial', label: 'Trial' };
+  return { key: 'active', label: 'Active' };
+}
+
+const STATUS_COLORS = { pending: '#d97706', rejected: '#64748b', suspended: '#dc2626', expired: '#dc2626', trial: '#2563eb', active: '#059669' };
+function statusChipSuper(st) {
+  return `<span class="chip" style="background:${STATUS_COLORS[st.key] || '#64748b'}">${esc(st.label)}</span>`;
 }
 
 function clientRow(d, ws) {
@@ -134,32 +154,44 @@ r.get('/super', requireSuper, (req, res) => {
   const pending = rows.filter((x) => x.status.key === 'pending');
   const recentAudit = d.prepare("SELECT * FROM audit_log WHERE action LIKE 'super:%' ORDER BY id DESC LIMIT 10").all();
 
-  const body = `<h1>👑 Dashboard</h1>
+  const stat = (cls, ic, n, label, sub = '') => `<div class="stat ${cls}"><span class="ic">${icon(ic)}</span><div class="n">${n}</div><div class="l">${label}</div>${sub ? `<div class="d">${sub}</div>` : ''}</div>`;
+  const body = `${pageHead('Dashboard', 'Every company, plan and signup on All CRM — at a glance.',
+    '<a class="btn" href="/super/clients">' + icon('leads', 18) + ' All Clients</a>')}
   <div class="stats">
-    <div class="stat"><div class="n">${rows.length}</div><div class="l">Total Companies</div></div>
-    <div class="stat green"><div class="n">${count('active')}</div><div class="l">Active</div></div>
-    <div class="stat"><div class="n">${count('trial')}</div><div class="l">On Trial</div></div>
-    <div class="stat amber"><div class="n">${count('pending')}</div><div class="l">Pending Approval</div></div>
-    <div class="stat red"><div class="n">${count('expired')}</div><div class="l">Plan Expired</div></div>
-    <div class="stat red"><div class="n">${count('suspended')}</div><div class="l">Suspended</div></div>
-    <div class="stat"><div class="n">${totalUsers}</div><div class="l">Total Users (all companies)</div></div>
-    <div class="stat"><div class="n">${totalLeads}</div><div class="l">Total Leads (all companies)</div></div>
-    <div class="stat"><div class="n">${weekSignups}</div><div class="l">Signups This Week</div></div>
+    ${stat('', 'leads', rows.length, 'Total Companies', weekSignups + ' signups this week')}
+    ${stat('green', 'check', count('active'), 'Active')}
+    ${stat('', 'followups', count('trial'), 'On Trial')}
+    ${stat('amber', 'inbox', count('pending'), 'Pending Approval', count('pending') ? 'Action needed below' : '')}
+    ${stat('red', 'lost', count('expired'), 'Plan Expired')}
+    ${stat('red', 'lost', count('suspended'), 'Suspended')}
+    ${stat('', 'team', totalUsers, 'Total Users (all companies)')}
+    ${stat('', 'dialer', totalLeads, 'Total Leads (all companies)')}
   </div>
 
-  ${pending.length ? `<div class="card"><h3 style="margin-top:0">⏳ Waiting for Approval (${pending.length})</h3>
-  ${pending.map((x) => `<div class="leadrow"><div class="info"><div class="nm"><a href="/super/clients/${x.ws.id}">${esc(x.ws.name)}</a></div>
-    <div class="sub">${esc(x.owner ? x.owner.name : '')} · ${esc(x.owner ? x.owner.email : '')}${x.owner && x.owner.phone ? ' · ' + esc(x.owner.phone) : ''} · ${fmtDT(x.ws.created_at)}</div></div>
-    <form method="post" action="/super/clients/${x.ws.id}/approve"><button class="btn sm" type="submit">✅ Approve (Trial)</button></form>
-    <form method="post" action="/super/clients/${x.ws.id}/reject" onsubmit="return confirm('Reject this request?')"><button class="btn sm red" type="submit">Reject</button></form></div>`).join('')}</div>` : ''}
+  ${pending.length ? `<div class="card flush" style="border-color:#fde68a">
+    <div class="card-head"><h3>Waiting for Approval</h3><span class="chip" style="background:#d97706">${pending.length} pending</span></div>
+    <div class="card-body" style="padding-top:4px;padding-bottom:4px">
+    ${pending.map((x) => `<div class="leadrow">${avatar(x.ws.name)}
+      <div class="info"><div class="nm"><a href="/super/clients/${x.ws.id}">${esc(x.ws.name)}</a></div>
+      <div class="sub">${esc(x.owner ? x.owner.name : '')} · ${esc(x.owner ? x.owner.email : '')}${x.owner && x.owner.phone ? ' · ' + esc(x.owner.phone) : ''} · ${fmtDT(x.ws.created_at)}</div></div>
+      <form method="post" action="/super/clients/${x.ws.id}/approve" style="margin:0"><button class="btn sm" type="submit">Approve (Trial)</button></form>
+      <form method="post" action="/super/clients/${x.ws.id}/reject" style="margin:0" onsubmit="return confirm('Reject this request?')"><button class="btn sm danger-ghost" type="submit">Reject</button></form></div>`).join('')}
+    </div></div>` : ''}
 
-  <div class="card"><h3 style="margin-top:0">⚠️ Expiring Within 3 Days (Trial/Plan)</h3>
-  ${expiring.length ? `<div class="tblwrap"><table><tr><th>Company</th><th>Plan</th><th>Expiry</th><th>Left</th><th></th></tr>
-  ${expiring.map((x) => `<tr><td><a href="/super/clients/${x.ws.id}"><b>${esc(x.ws.name)}</b></a></td><td>${esc(x.sub.plan_name)}</td><td>${fmtD(x.sub.expires_at)}</td><td>${x.dl} days</td><td><a class="btn sm blue" href="/super/clients/${x.ws.id}">Renew →</a></td></tr>`).join('')}</table></div>`
-    : '<p class="mut">No company is expiring within the next 3 days. 👍</p>'}</div>
-
-  <div class="card"><h3 style="margin-top:0">🕒 Recent Super-Admin Actions</h3>
-  ${recentAudit.length ? recentAudit.map((a) => `<p class="small" style="margin:4px 0">${esc(a.action)} — ${esc(a.detail || '')} <span class="mut">(${timeAgo(a.created_at)})</span></p>`).join('') : '<p class="mut">No actions yet.</p>'}</div>`;
+  <div class="cols">
+    <div class="card flush">
+      <div class="card-head"><h3>Expiring Within 3 Days (Trial/Plan)</h3>${expiring.length ? `<span class="chip" style="background:#d97706">${expiring.length}</span>` : ''}</div>
+      ${expiring.length ? `<div class="tblwrap"><table><thead><tr><th>Company</th><th>Plan</th><th>Expiry</th><th>Left</th><th></th></tr></thead><tbody>
+      ${expiring.map((x) => `<tr><td><a href="/super/clients/${x.ws.id}"><b>${esc(x.ws.name)}</b></a></td><td><span class="tag">${esc(x.sub.plan_name)}</span></td><td>${fmtD(x.sub.expires_at)}</td><td><span class="due-today">${x.dl} days</span></td><td class="right"><a class="btn sm blue" href="/super/clients/${x.ws.id}">Renew →</a></td></tr>`).join('')}
+      </tbody></table></div>`
+      : emptyState('check', 'Nothing expiring soon', 'No company is expiring within the next 3 days.')}
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">Recent Super-Admin Actions</h3>
+      ${recentAudit.length ? `<div class="tl">${recentAudit.map((a) => `<div class="ev"><b class="small">${esc(a.action)}</b> <span class="small">— ${esc(a.detail || '')}</span><div class="when">${timeAgo(a.created_at)}</div></div>`).join('')}</div>`
+      : '<p class="mut" style="margin:0">No actions yet.</p>'}
+    </div>
+  </div>`;
   res.send(superPage(req, { title: 'Dashboard', body, active: 'dash' }));
 });
 
@@ -174,25 +206,32 @@ r.get('/super/clients', requireSuper, (req, res) => {
     || (x.owner && (x.owner.email.toLowerCase().includes(q) || x.owner.name.toLowerCase().includes(q))));
   if (f !== 'all') rows = rows.filter((x) => x.status.key === f);
   const opts = [['all', 'All'], ['pending', 'Pending'], ['active', 'Active'], ['trial', 'Trial'], ['expired', 'Expired'], ['suspended', 'Suspended'], ['rejected', 'Rejected']];
-  const body = `<h1>🏢 Clients (Companies) ${info('Every company that registers appears here. A new signup starts as Pending and cannot log in until you approve it — approval starts their free 3-day Trial automatically. Open a company to manage its plan, renew or extend it, suspend it, or delete it.')}</h1>
-  <form method="get" action="/super/clients" class="rowflex" style="margin-bottom:14px">
-    <input name="q" value="${esc(req.query.q || '')}" placeholder="Search company, owner or email…" style="flex:1;min-width:200px">
-    <select name="status" style="max-width:190px">${opts.map(([v, l]) => `<option value="${v}" ${f === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-    <button class="btn sm" type="submit">Search</button>
+  const body = `${pageHead(`Clients (Companies) ${info('Every company that registers appears here. A new signup starts as Pending and cannot log in until you approve it — approval starts their free 3-day Trial automatically. Open a company to manage its plan, renew or extend it, suspend it, or delete it.')}`,
+    `${rows.length} compan${rows.length === 1 ? 'y' : 'ies'}${f !== 'all' || q ? ' matching your filters' : ' registered on All CRM'}.`)}
+  <form method="get" action="/super/clients" class="toolbar">
+    <div class="grow"><input type="search" name="q" value="${esc(req.query.q || '')}" placeholder="Search company, owner or email…" aria-label="Search clients"></div>
+    <select name="status" style="max-width:190px" aria-label="Filter by status">${opts.map(([v, l]) => `<option value="${v}" ${f === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    <button class="btn" type="submit">${icon('search', 17)} Search</button>
+    ${(q || f !== 'all') ? '<a class="btn ghost" href="/super/clients">Clear</a>' : ''}
   </form>
-  <div class="card"><div class="tblwrap"><table>
-  <tr><th>Company</th><th>Owner</th><th>Contact</th><th>Team</th><th>Leads</th><th>Plan</th><th>Expiry</th><th>Status</th><th>Last Active</th><th></th></tr>
-  ${rows.map((x) => `<tr>
-    <td><a href="/super/clients/${x.ws.id}"><b>${esc(x.ws.name)}</b></a><br><span class="small mut">since ${fmtD(x.ws.created_at)}</span></td>
-    <td>${esc(x.owner ? x.owner.name : '—')}</td>
-    <td class="small">${esc(x.owner ? x.owner.email : '—')}${x.owner && x.owner.phone ? '<br>📱 ' + esc(x.owner.phone) : ''}</td>
-    <td>${x.employees}</td><td>${x.leads}</td>
-    <td>${x.sub ? esc(x.sub.plan_name) : '—'}</td>
-    <td>${x.sub ? (x.sub.expires_at ? fmtD(x.sub.expires_at) + (x.dl !== null ? `<br><span class="small ${x.dl < 0 ? 'overdue' : 'mut'}">${x.dl < 0 ? 'expired ' + Math.abs(x.dl) + ' days ago' : x.dl + ' days left'}</span>` : '') : 'Never') : '—'}</td>
-    <td>${x.status.label}</td>
-    <td class="small">${x.lastAct ? timeAgo(x.lastAct) : '—'}</td>
-    <td><a class="btn sm ghost" href="/super/clients/${x.ws.id}">Open →</a></td></tr>`).join('') || '<tr><td colspan="10" class="mut">No companies found.</td></tr>'}
-  </table></div></div>`;
+  <div class="card flush">
+    <div class="card-head"><h3>Companies</h3><span class="tag">${rows.length} shown</span></div>
+    ${rows.length ? `<div class="tblwrap"><table>
+    <thead><tr><th>Company</th><th>Owner</th><th>Contact</th><th>Team</th><th>Leads</th><th>Plan</th><th>Expiry</th><th>Status</th><th>Last Active</th><th></th></tr></thead><tbody>
+    ${rows.map((x) => `<tr>
+      <td><div class="rowflex" style="flex-wrap:nowrap">${avatar(x.ws.name, 'sm')}<div><a href="/super/clients/${x.ws.id}"><b>${esc(x.ws.name)}</b></a><div class="small mut">since ${fmtD(x.ws.created_at)}</div></div></div></td>
+      <td>${esc(x.owner ? x.owner.name : '—')}</td>
+      <td class="small">${esc(x.owner ? x.owner.email : '—')}${x.owner && x.owner.phone ? '<br>' + esc(x.owner.phone) : ''}</td>
+      <td>${x.employees}</td><td>${x.leads}</td>
+      <td>${x.sub ? `<span class="tag">${esc(x.sub.plan_name)}</span>` : '—'}</td>
+      <td style="white-space:nowrap">${x.sub ? (x.sub.expires_at ? fmtD(x.sub.expires_at) + (x.dl !== null ? `<br><span class="small ${x.dl < 0 ? 'overdue' : x.dl <= 3 ? 'due-today' : 'mut'}">${x.dl < 0 ? 'expired ' + Math.abs(x.dl) + ' days ago' : x.dl + ' days left'}</span>` : '') : 'Never') : '—'}</td>
+      <td>${statusChipSuper(x.status)}</td>
+      <td class="small mut" style="white-space:nowrap">${x.lastAct ? timeAgo(x.lastAct) : '—'}</td>
+      <td class="right"><a class="btn sm ghost" href="/super/clients/${x.ws.id}">Open →</a></td></tr>`).join('')}
+    </tbody></table></div>`
+    : emptyState('leads', 'No companies found', (q || f !== 'all') ? 'No company matches your search. Try clearing the filters.' : 'Companies will appear here as soon as they register.',
+        (q || f !== 'all') ? '<a class="btn ghost" href="/super/clients">Clear Filters</a>' : '')}
+  </div>`;
   res.send(superPage(req, { title: 'Clients', body, active: 'clients' }));
 });
 
@@ -211,10 +250,17 @@ r.get('/super/clients/:id', requireSuper, (req, res) => {
   const users = d.prepare('SELECT * FROM users WHERE workspace_id=? ORDER BY role, name').all(ws.id);
   const history = d.prepare(`SELECT s.*, p.name AS plan_name FROM subscriptions s JOIN plans p ON p.id=s.plan_id WHERE s.workspace_id=? ORDER BY s.id DESC`).all(ws.id);
   const planOpts = (sel) => plans.map((p) => `<option value="${p.id}" ${sel === p.id ? 'selected' : ''}>${esc(p.name)} — ₹${p.price}${p.validity_days ? ' / ' + p.validity_days + ' days' : ' / never expires'}${p.is_active ? '' : ' (inactive)'}</option>`).join('');
-  const body = `<h1>🏢 ${esc(ws.name)}</h1>
-  <p><a href="/super/clients">← All Companies</a></p>
-  <div class="card"><dl class="kv">
-    <dt>Status</dt><dd>${x.status.label}</dd>
+  const body = `${pageHead(esc(ws.name),
+    `${statusChipSuper(x.status)} <span class="mut">· ${esc(x.owner ? x.owner.name : 'No owner')} · signed up ${fmtD(ws.created_at)}</span>`,
+    '<a class="btn ghost" href="/super/clients">← All Companies</a>')}
+  <div class="stats">
+    <div class="stat"><span class="ic">${icon('leads')}</span><div class="n">${x.employees}</div><div class="l">Team Members</div></div>
+    <div class="stat"><span class="ic">${icon('dialer')}</span><div class="n">${x.leads}</div><div class="l">Leads</div></div>
+    <div class="stat ${x.dl !== null && x.dl < 0 ? 'red' : x.dl !== null && x.dl <= 3 ? 'amber' : 'green'}"><span class="ic">${icon('followups')}</span><div class="n">${x.sub ? (x.sub.expires_at ? (x.dl !== null && x.dl < 0 ? 'Expired' : x.dl + 'd') : '∞') : '—'}</div><div class="l">${x.sub ? esc(x.sub.plan_name) + ' Plan' : 'No Plan'}${x.sub && x.sub.expires_at ? ' · expires ' + fmtD(x.sub.expires_at) : ''}</div></div>
+    <div class="stat"><span class="ic">${icon('team')}</span><div class="n" style="font-size:20px;padding-top:5px">${x.lastAct ? timeAgo(x.lastAct) : '—'}</div><div class="l">Last Activity</div></div>
+  </div>
+  <div class="card"><h3 style="margin-top:0">Company Overview</h3><dl class="kv">
+    <dt>Status</dt><dd>${statusChipSuper(x.status)}</dd>
     <dt>Owner</dt><dd>${esc(x.owner ? x.owner.name : '—')}</dd>
     <dt>Email</dt><dd>${esc(x.owner ? x.owner.email : '—')}</dd>
     <dt>Mobile</dt><dd>${x.owner && x.owner.phone ? esc(x.owner.phone) : '— (not captured in older signups)'}</dd>
@@ -226,46 +272,60 @@ r.get('/super/clients/:id', requireSuper, (req, res) => {
     <dt>Last Activity</dt><dd>${x.lastAct ? timeAgo(x.lastAct) : '—'}</dd>
   </dl></div>
 
-  <div class="card"><h3 style="margin-top:0">⚡ Actions ${info('Suspend blocks the company\'s logins immediately but keeps all their data safe — use it for non-payment, and Reactivate to restore access. Delete (in the Danger Zone below) is permanent and removes everything. Approve starts a pending company\'s free 3-day Trial.')}</h3>
+  <div class="card"><h3 style="margin-top:0">Actions ${info('Suspend blocks the company\'s logins immediately but keeps all their data safe — use it for non-payment, and Reactivate to restore access. Delete (in the Danger Zone below) is permanent and removes everything. Approve starts a pending company\'s free 3-day Trial.')}</h3>
   <div class="rowflex">
-    ${ws.status === 'pending' ? `<form method="post" action="/super/clients/${ws.id}/approve"><button class="btn" type="submit">✅ Approve + Start Trial</button></form>
-    <form method="post" action="/super/clients/${ws.id}/reject" onsubmit="return confirm('Reject this request?')"><button class="btn red" type="submit">❌ Reject</button></form>` : ''}
-    ${ws.status === 'suspended' ? `<form method="post" action="/super/clients/${ws.id}/activate"><button class="btn" type="submit">▶️ Reactivate</button></form>`
-      : (ws.status !== 'pending' && ws.status !== 'rejected' ? `<form method="post" action="/super/clients/${ws.id}/suspend" onsubmit="return confirm('Suspend this company? Its users will not be able to log in (their data stays safe).')"><button class="btn red" type="submit">⛔ Suspend</button></form>` : '')}
-    ${ws.status === 'rejected' ? `<form method="post" action="/super/clients/${ws.id}/activate"><button class="btn" type="submit">▶️ Activate</button></form>` : ''}
+    ${ws.status === 'pending' ? `<form method="post" action="/super/clients/${ws.id}/approve" style="margin:0"><button class="btn" type="submit">Approve + Start Trial</button></form>
+    <form method="post" action="/super/clients/${ws.id}/reject" style="margin:0" onsubmit="return confirm('Reject this request?')"><button class="btn danger-ghost" type="submit">Reject</button></form>` : ''}
+    ${ws.status === 'suspended' ? `<form method="post" action="/super/clients/${ws.id}/activate" style="margin:0"><button class="btn" type="submit">Reactivate</button></form>`
+      : (ws.status !== 'pending' && ws.status !== 'rejected' ? `<form method="post" action="/super/clients/${ws.id}/suspend" style="margin:0" onsubmit="return confirm('Suspend this company? Its users will not be able to log in (their data stays safe).')"><button class="btn danger-ghost" type="submit">Suspend Company</button></form>` : '')}
+    ${ws.status === 'rejected' ? `<form method="post" action="/super/clients/${ws.id}/activate" style="margin:0"><button class="btn" type="submit">Activate</button></form>` : ''}
   </div>
-  <div class="grid2" style="margin-top:14px">
-    <form method="post" action="/super/clients/${ws.id}/plan" class="card" style="margin:0">
-      <h3 style="margin-top:0">💳 Change / Assign Plan</h3>
+  <div class="grid2" style="gap:14px;margin-top:16px">
+    <form method="post" action="/super/clients/${ws.id}/plan" style="border:1px solid var(--line);border-radius:12px;padding:16px">
+      <h3 style="margin-top:0">Change / Assign Plan</h3>
       <label>Plan</label><select name="plan_id">${planOpts(x.sub ? x.sub.plan_id : null)}</select>
       <p><button class="btn blue" type="submit">Apply Plan (from today)</button></p>
-      <p class="small mut">The new period starts today.</p>
+      <p class="small mut" style="margin-bottom:0">The new period starts today.</p>
     </form>
-    <form method="post" action="/super/clients/${ws.id}/renew" class="card" style="margin:0">
-      <h3 style="margin-top:0">🔄 Renew / Extend ${info('Renew adds the plan\'s validity starting from the current expiry — if days are still left, the new period begins after them, so paid days are never lost. If the plan has already expired, the new period starts today. "Just add days" below adds extra days without changing the plan.')}</h3>
+    <form method="post" action="/super/clients/${ws.id}/renew" style="border:1px solid var(--line);border-radius:12px;padding:16px">
+      <h3 style="margin-top:0">Renew / Extend ${info('Renew adds the plan\'s validity starting from the current expiry — if days are still left, the new period begins after them, so paid days are never lost. If the plan has already expired, the new period starts today. "Just add days" below adds extra days without changing the plan.')}</h3>
       <label>Plan</label><select name="plan_id">${planOpts(x.sub ? x.sub.plan_id : null)}</select>
       <p><button class="btn" type="submit">Renew</button></p>
-      <p class="small mut">If the current plan still has days left, the new period is added after its expiry — no days are wasted.</p>
+      <p class="small mut" style="margin-bottom:0">If the current plan still has days left, the new period is added after its expiry — no days are wasted.</p>
     </form>
   </div>
-  <form method="post" action="/super/clients/${ws.id}/extend" class="rowflex" style="margin-top:14px">
-    <span><b>⏩ Just add days:</b></span>
-    <input type="number" name="days" min="1" max="3650" value="30" style="max-width:110px">
+  <form method="post" action="/super/clients/${ws.id}/extend" class="rowflex" style="margin-top:16px">
+    <span><b>Just add days:</b></span>
+    <input type="number" name="days" min="1" max="3650" value="30" style="max-width:110px" aria-label="Days to add">
     <button class="btn sm ghost" type="submit">Add Days</button>
+    <span class="small mut">Adds extra days to the current expiry without changing the plan.</span>
   </form></div>
 
-  <div class="card"><h3 style="margin-top:0">👥 Team (${users.length})</h3>
-  <div class="tblwrap"><table><tr><th>Name</th><th>Email</th><th>Mobile</th><th>Role</th><th>Status</th><th>Last Login</th></tr>
-  ${users.map((u2) => `<tr><td><b>${esc(u2.name)}</b></td><td>${esc(u2.email)}</td><td>${esc(u2.phone || '—')}</td><td>${esc(u2.role)}</td><td>${u2.active ? '✅ Active' : '⛔ Disabled'}</td><td>${fmtDT(u2.last_login_at)}</td></tr>`).join('')}</table></div>
-  <form method="post" action="/super/clients/${ws.id}/reset-admin" onsubmit="return confirm('Reset the company admin\'s password? A temporary password will be shown once.')" style="margin-top:10px">
-  <button class="btn sm blue" type="submit">🔑 Reset Admin Password (temporary)</button></form></div>
+  <div class="card flush">
+    <div class="card-head"><h3>Team</h3><span class="tag">${users.length} users</span></div>
+    <div class="tblwrap"><table><thead><tr><th>User</th><th>Mobile</th><th>Role</th><th>Status</th><th>Last Login</th></tr></thead><tbody>
+    ${users.map((u2) => `<tr>
+      <td><div class="rowflex" style="flex-wrap:nowrap">${avatar(u2.name, 'sm')}<div><b>${esc(u2.name)}</b><div class="mut small">${esc(u2.email)}</div></div></div></td>
+      <td>${esc(u2.phone || '—')}</td>
+      <td><span class="chip" style="background:${u2.role === 'admin' ? '#2563eb' : u2.role === 'manager' ? '#7c3aed' : '#64748b'};text-transform:capitalize">${esc(u2.role)}</span></td>
+      <td>${u2.active ? '<span class="chip" style="background:#059669">Active</span>' : '<span class="chip" style="background:#dc2626">Disabled</span>'}</td>
+      <td class="mut" style="white-space:nowrap">${fmtDT(u2.last_login_at)}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="card-body" style="border-top:1px solid var(--line2)">
+      <form method="post" action="/super/clients/${ws.id}/reset-admin" style="margin:0" onsubmit="return confirm('Reset the company admin\'s password? A temporary password will be shown once.')">
+      <button class="btn sm blue" type="submit">Reset Admin Password (temporary)</button>
+      <span class="small mut">A temporary password is shown once — share it with the admin.</span></form>
+    </div>
+  </div>
 
-  <div class="card"><h3 style="margin-top:0">🧾 Subscription History</h3>
-  <div class="tblwrap"><table><tr><th>Plan</th><th>Start</th><th>Expiry</th><th>By</th><th>Note</th><th>When</th></tr>
-  ${history.map((s) => `<tr><td>${esc(s.plan_name)}</td><td>${fmtD(s.starts_at)}</td><td>${s.expires_at ? fmtD(s.expires_at) : 'Never'}</td><td>${esc(s.created_by || '—')}</td><td class="small">${esc(s.note || '')}</td><td class="small">${fmtDT(s.created_at)}</td></tr>`).join('') || '<tr><td colspan="6" class="mut">No subscriptions.</td></tr>'}
-  </table></div></div>
+  <div class="card flush">
+    <div class="card-head"><h3>Subscription History</h3><span class="tag">${history.length} entries</span></div>
+    ${history.length ? `<div class="tblwrap"><table><thead><tr><th>Plan</th><th>Start</th><th>Expiry</th><th>By</th><th>Note</th><th>When</th></tr></thead><tbody>
+    ${history.map((s) => `<tr><td><span class="tag">${esc(s.plan_name)}</span></td><td>${fmtD(s.starts_at)}</td><td>${s.expires_at ? fmtD(s.expires_at) : 'Never'}</td><td>${esc(s.created_by || '—')}</td><td class="small">${esc(s.note || '')}</td><td class="small mut" style="white-space:nowrap">${fmtDT(s.created_at)}</td></tr>`).join('')}
+    </tbody></table></div>` : emptyState('chart', 'No subscriptions', 'Assign a plan above and it will appear here.')}
+  </div>
 
-  <div class="card" style="border-color:#fecaca"><h3 style="margin-top:0;color:var(--red)">🗑️ Danger Zone — Delete Company</h3>
+  <div class="card" style="border-color:#fecaca"><h3 style="margin-top:0;color:var(--red)">Danger Zone — Delete Company</h3>
   <p class="small">All data (users, leads, calls — everything) will be permanently deleted. To prevent accidents, you must type the company name to confirm.</p>
   <form method="post" action="/super/clients/${ws.id}/delete" class="rowflex" onsubmit="return confirm('Delete permanently? This cannot be undone!')">
     <input name="confirm_name" placeholder="${esc(ws.name)} — type the name here" style="flex:1;min-width:220px">
@@ -417,9 +477,12 @@ r.get('/super/plans', requireSuper, (req, res) => {
   const d = getDb();
   const plans = d.prepare('SELECT p.*, (SELECT COUNT(DISTINCT s.workspace_id) FROM subscriptions s WHERE s.plan_id=p.id AND s.id=(SELECT MAX(s2.id) FROM subscriptions s2 WHERE s2.workspace_id=s.workspace_id)) AS in_use FROM plans p ORDER BY p.sort, p.id').all();
   const fld = (p, k) => (p && p[k] !== null && p[k] !== undefined ? p[k] : '');
-  const planCard = (p) => `<div class="card"><form method="post" action="/super/plans/${p.id}">
-    <div class="rowflex"><input name="name" value="${esc(p.name)}" required style="flex:1;min-width:130px;font-weight:700">
+  const planCard = (p) => `<div class="card flush"><div class="card-head"><h3>${esc(p.name)}</h3>
+    <span class="tag">₹${p.price}${p.validity_days ? ' / ' + p.validity_days + ' days' : ' / never expires'}</span>
+    ${p.is_active ? '<span class="chip" style="background:#059669">Active</span>' : '<span class="chip" style="background:#94a3b8">Inactive</span>'}
     <span class="small mut">currently active on ${p.in_use} compan${p.in_use === 1 ? 'y' : 'ies'}</span></div>
+    <div class="card-body"><form method="post" action="/super/plans/${p.id}">
+    <div class="rowflex"><input name="name" value="${esc(p.name)}" required style="flex:1;min-width:130px;font-weight:700" aria-label="Plan name"></div>
     <div class="grid2">
       <div><label>Price (₹)</label><input type="number" name="price" min="0" value="${p.price}"></div>
       <div><label>Validity in Days (blank = never expires)</label><input type="number" name="validity_days" min="1" value="${fld(p, 'validity_days')}"></div>
@@ -428,11 +491,12 @@ r.get('/super/plans', requireSuper, (req, res) => {
       <div><label>Order (sort)</label><input type="number" name="sort" value="${p.sort}"></div>
       <div><label style="margin-top:22px"><input type="checkbox" name="is_active" ${p.is_active ? 'checked' : ''}> Plan Active (off = cannot be newly assigned)</label></div>
     </div>
-    <p><button class="btn sm" type="submit">Save</button></p></form></div>`;
-  const body = `<h1>💳 Plans ${info('Plans decide price, validity and limits for every company. Leave Validity blank for a plan that never expires, and leave a limit blank for unlimited. The current prices are placeholders — set your real pricing here. A plan is never hard-deleted, because old subscriptions stay linked to it; uncheck "Plan Active" to retire a plan instead. Changing a plan\'s limits or validity also applies to companies currently on it.')}</h1>
-  <p class="mut">The prices and limits on these plans are placeholders — adjust them to your pricing. A blank limit means unlimited, and a blank validity means the plan never expires. Plans are never hard-deleted (old subscriptions stay linked) — uncheck "Plan Active" to retire one.</p>
+    <p style="margin-bottom:0"><button class="btn sm" type="submit">Save Plan</button></p></form></div></div>`;
+  const body = `${pageHead(`Plans ${info('Plans decide price, validity and limits for every company. Leave Validity blank for a plan that never expires, and leave a limit blank for unlimited. The current prices are placeholders — set your real pricing here. A plan is never hard-deleted, because old subscriptions stay linked to it; uncheck "Plan Active" to retire a plan instead. Changing a plan\'s limits or validity also applies to companies currently on it.')}`,
+    'Price, validity and limits for every company. A blank limit means unlimited; a blank validity means the plan never expires.')}
+  <div class="progressnote">The prices and limits on these plans are placeholders — adjust them to your pricing. Plans are never hard-deleted (old subscriptions stay linked) — uncheck "Plan Active" to retire one. Changing a plan's limits or validity also applies to companies currently on it.</div>
   ${plans.map(planCard).join('')}
-  <div class="card"><h3 style="margin-top:0">➕ New Plan</h3>
+  <div class="card"><h3 style="margin-top:0">New Plan</h3>
   <form method="post" action="/super/plans">
     <div class="rowflex"><input name="name" required placeholder="Plan name (e.g. Starter)" style="flex:1;min-width:130px"></div>
     <div class="grid2">
@@ -443,7 +507,7 @@ r.get('/super/plans', requireSuper, (req, res) => {
       <div><label>Order (sort)</label><input type="number" name="sort" value="10"></div>
       <div><label style="margin-top:22px"><input type="checkbox" name="is_active" checked> Plan Active</label></div>
     </div>
-    <p><button class="btn" type="submit">Create Plan</button></p></form></div>`;
+    <p style="margin-bottom:0"><button class="btn" type="submit">${icon('plus', 18)} Create Plan</button></p></form></div>`;
   res.send(superPage(req, { title: 'Plans', body, active: 'plans' }));
 });
 
@@ -476,13 +540,13 @@ r.post('/super/plans/:id', requireSuper, (req, res) => {
 
 // ---------- super admin: change own password ----------
 r.get('/super/password', requireSuper, (req, res) => {
-  const body = `<h1>🔑 Change My Password</h1>
-  <div class="card"><form method="post" action="/super/password">
-    <label>Current Password</label><input type="password" name="current" required autocomplete="current-password">
-    <label>New Password (at least 6 characters)</label><input type="password" name="next" required autocomplete="new-password">
-    <label>Confirm New Password</label><input type="password" name="confirm" required autocomplete="new-password">
-    <p style="margin-top:14px"><button class="btn" type="submit">Change Password</button></p></form>
-  <p class="small mut">Change the default password (Owner@123) right away, so this panel stays accessible only to you.</p></div>`;
+  const body = `${pageHead('Change My Password', 'Keep the Super Admin panel accessible only to you.')}
+  <div class="card" style="max-width:560px"><form method="post" action="/super/password">
+    <label for="pwd_current">Current Password</label><input id="pwd_current" type="password" name="current" required autocomplete="current-password">
+    <label for="pwd_next">New Password</label><input id="pwd_next" type="password" name="next" required autocomplete="new-password" placeholder="At least 6 characters">
+    <label for="pwd_confirm">Confirm New Password</label><input id="pwd_confirm" type="password" name="confirm" required autocomplete="new-password">
+    <p style="margin-top:16px"><button class="btn" type="submit">${icon('check', 18)} Change Password</button></p></form>
+  <p class="small mut" style="margin-bottom:0">Change the default password (Owner@123) right away, so this panel stays accessible only to you.</p></div>`;
   res.send(superPage(req, { title: 'Password', body, active: 'pwd' }));
 });
 

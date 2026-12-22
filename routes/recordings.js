@@ -2,7 +2,7 @@
 const express = require('express');
 const { getDb } = require('../db');
 const { esc, paginate, qs, fmtDT } = require('../lib/util');
-const { page, info } = require('../lib/layout');
+const { page, info, icon, avatar, pageHead, emptyState } = require('../lib/layout');
 const { requireAuth, requireRole } = require('../lib/auth');
 const { syncWorkspace, syncLeads } = require('../lib/rmdialer-sync');
 
@@ -35,26 +35,36 @@ r.get('/recordings', requireAuth, (req, res) => {
   const rows = d.prepare(`SELECT cr.*, l.name AS lead_name FROM call_recordings cr ${join} WHERE ${where}
     ORDER BY cr.recorded_at DESC, cr.id DESC LIMIT ? OFFSET ?`).all(...args, pg.perPage, pg.offset);
   const f = req.query;
-  const body = `<h1>🎙️ Call Recordings <span class="mut" style="font-size:15px">(${total})</span> ${info('These recordings are pulled automatically from RMDialer and matched to your leads by phone number. Press play to listen. A recording whose number does not match any lead is shown to admins and managers only, with the phone number instead of a lead name.')}</h1>
-  <form method="get" class="card" style="padding:13px">
-    <div class="rowflex">
-      <input style="flex:2;min-width:170px" type="search" name="q" value="${esc(f.q || '')}" placeholder="🔍 Search by phone or name">
-      <label style="margin:0">From <input type="date" name="from" value="${esc(f.from || '')}" style="min-height:44px"></label>
-      <label style="margin:0">To <input type="date" name="to" value="${esc(f.to || '')}" style="min-height:44px"></label>
-      <button class="btn sm" type="submit">Filter</button>
-      ${u.role === 'admin' ? '<a class="btn sm ghost" href="/settings">⚙️ Sync Settings</a>' : ''}
-    </div>
+  const syncActions = u.role === 'admin' ? `
+    <form method="post" action="/recordings/sync-leads" style="margin:0"><button class="btn ghost" type="submit">${icon('leads', 18)} Sync Leads</button></form>
+    <form method="post" action="/recordings/sync" style="margin:0"><button class="btn ghost" type="submit">${icon('recordings', 18)} Sync Recordings</button></form>
+    <a class="btn ghost" href="/settings">${icon('settings', 18)} Sync Settings</a>` : '';
+  const body = `${pageHead(`Call Recordings ${info('These recordings are pulled automatically from RMDialer and matched to your leads by phone number. Press play to listen. A recording whose number does not match any lead is shown to admins and managers only, with the phone number instead of a lead name.')}`,
+    `${total} recording${total === 1 ? '' : 's'} synced from RMDialer${isEmp ? ' for your leads' : ''}. Press play to listen.`, syncActions)}
+  <form method="get" class="toolbar">
+    <div class="grow"><input type="search" name="q" value="${esc(f.q || '')}" placeholder="Search by phone or name…" aria-label="Search recordings"></div>
+    <label style="margin:0" for="rec_from">From</label><input id="rec_from" type="date" name="from" value="${esc(f.from || '')}" style="max-width:175px">
+    <label style="margin:0" for="rec_to">To</label><input id="rec_to" type="date" name="to" value="${esc(f.to || '')}" style="max-width:175px">
+    <button class="btn" type="submit">Filter</button>
+    ${(f.q || f.from || f.to) ? '<a class="btn ghost" href="/recordings">Clear</a>' : ''}
   </form>
-  <div class="card" style="padding:6px 14px"><div class="tblwrap"><table>
-  <tr><th>Lead / Number</th><th>Recording</th><th>Employee</th><th>Duration</th><th>Date</th></tr>
-  ${rows.length ? rows.map((rec) => `<tr>
-    <td>${rec.lead_id ? `<a href="/leads/${rec.lead_id}"><b>${esc(rec.lead_name || rec.contact_name || rec.phone || '')}</b></a>` : `<b>${esc(rec.contact_name || 'No matching lead')}</b>`}<br><span class="mut small">📱 ${esc(rec.phone || '')}</span></td>
-    <td>${rec.recording_url ? `<audio controls preload="none" src="${esc(rec.recording_url)}" style="max-width:230px;height:38px;vertical-align:middle"></audio>` : '<span class="mut">—</span>'}</td>
-    <td>${esc(rec.recorded_by_name || '—')}</td>
-    <td>${fmtDur(rec.duration_seconds)}</td>
-    <td>${fmtDT(rec.recorded_at)}</td>
-  </tr>`).join('') : '<tr><td colspan="5" class="mut" style="padding:14px 4px">No recordings found yet. Recordings appear here automatically after a sync from RMDialer.</td></tr>'}
-  </table></div></div>
+  <div class="card flush">
+    <div class="card-head"><h3>Recordings</h3><span class="tag">${total} total</span><span class="mut small">Page ${pg.page} of ${pg.pages}</span></div>
+    ${rows.length ? `<div class="tblwrap"><table>
+    <thead><tr><th>Lead / Number</th><th>Recording</th><th>Employee</th><th>Duration</th><th>Date</th></tr></thead><tbody>
+    ${rows.map((rec) => `<tr>
+      <td><div class="rowflex" style="flex-wrap:nowrap">${avatar(rec.lead_name || rec.contact_name || rec.phone || '?', 'sm')}<div>${rec.lead_id ? `<a href="/leads/${rec.lead_id}"><b>${esc(rec.lead_name || rec.contact_name || rec.phone || '')}</b></a>` : `<b>${esc(rec.contact_name || 'No matching lead')}</b>`}<div class="mut small">${esc(rec.phone || '')}</div></div></div></td>
+      <td>${rec.recording_url ? `<audio controls preload="none" src="${esc(rec.recording_url)}" style="width:230px;max-width:100%;height:38px;vertical-align:middle"></audio>` : '<span class="mut">No audio file</span>'}</td>
+      <td>${esc(rec.recorded_by_name || '—')}</td>
+      <td><span class="tag">${fmtDur(rec.duration_seconds)}</span></td>
+      <td class="mut" style="white-space:nowrap">${fmtDT(rec.recorded_at)}</td>
+    </tr>`).join('')}
+    </tbody></table></div>`
+    : emptyState('recordings', 'No recordings found', (f.q || f.from || f.to)
+        ? 'No recordings match your filters. Try clearing them to see everything.'
+        : 'Recordings appear here automatically after a sync from RMDialer.',
+        (f.q || f.from || f.to) ? '<a class="btn ghost" href="/recordings">Clear Filters</a>' : (u.role === 'admin' ? '<a class="btn" href="/settings">Open Sync Settings</a>' : ''))}
+  </div>
   <div class="pager">${pg.page > 1 ? `<a href="/recordings${qs({ ...f, page: pg.page - 1 })}">← Previous</a>` : ''}<span class="cur">${pg.page} / ${pg.pages}</span>${pg.page < pg.pages ? `<a href="/recordings${qs({ ...f, page: pg.page + 1 })}">Next →</a>` : ''}</div>`;
   res.send(page(req, { title: 'Recordings', body, active: 'recordings' }));
 });

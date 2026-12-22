@@ -4,28 +4,44 @@ const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { getDb, audit, seedStatuses } = require('../db');
 const { esc, nowISO, cleanMobile, validMobile } = require('../lib/util');
-const { page } = require('../lib/layout');
+const { page, icon } = require('../lib/layout');
 const { workspaceAccess } = require('../lib/plans');
 
 const r = express.Router();
 
+// Professional split-screen shell for login / register (presentation only).
+function authShell(innerHtml) {
+  return `<div class="authwrap"><div class="authgrid">
+  <div class="authside">
+    <a class="logo" href="/login"><span class="dot">A</span>All CRM</a>
+    <h2>Every lead, every call,<br>every follow-up —<br>in one place.</h2>
+    <p>The telecalling CRM built for Indian sales teams.</p>
+    <div class="authfeat"><span class="fic">${icon('dialer', 18)}</span><div><b>Auto Dialer</b>Call your lead list one by one, no number typing.</div></div>
+    <div class="authfeat"><span class="fic">${icon('followups', 18)}</span><div><b>Follow-up Reminders</b>Never miss a promised callback again.</div></div>
+    <div class="authfeat"><span class="fic">${icon('reports', 18)}</span><div><b>Team Reports</b>Live call tracking, recordings and daily scores.</div></div>
+    <div class="foot">Basic ₹499/month · Pro ₹999/month · 3-day free trial</div>
+  </div>
+  <div class="authcard">${innerHtml}</div>
+  </div></div>`;
+}
+
+
 r.get('/login', (req, res) => {
   if (req.user) return res.redirect('/');
-  const body = `<div class="loginwrap"><div class="card">
-  <h1 style="text-align:center">📞 All CRM</h1>
-  <p class="mut center">Every lead, every call, every follow-up — in one place.</p>
+  const body = authShell(`
+  <h1>Welcome back</h1>
+  <p class="mut" style="margin:0 0 18px">Log in to your All CRM workspace.</p>
   <form method="post" action="/login">
     <label>Email</label><input type="email" name="email" required autocomplete="username" placeholder="you@company.com">
     <label>Password</label><input type="password" name="password" required autocomplete="current-password" placeholder="••••••••">
-    <p style="margin-top:16px"><button class="btn block" type="submit">Log In</button></p>
+    <p style="margin-top:20px"><button class="btn block lg" type="submit">Log In</button></p>
   </form>
   <details class="fold"><summary>Demo Accounts (for testing)</summary>
   <p class="small">Admin: admin@allcrm.local / Admin@123<br>
   Manager: manager@allcrm.local / Manager@123<br>
   Employee: emp1@allcrm.local / Emp@123 · emp2@allcrm.local / Emp@123</p></details>
   <p class="small mut">Forgot your password? Ask your admin to reset it (Settings → Users).</p>
-  <p class="small center" style="margin-top:10px">New company? <a href="/register">Register here →</a></p>
-  </div></div>`;
+  <p class="small center" style="margin-top:14px">New company? <a href="/register"><b>Register here →</b></a></p>`);
   res.send(page(req, { title: 'Login', body }));
 });
 
@@ -71,9 +87,9 @@ function regRateLimited(ip) {
 
 function registerForm(vals, err) {
   vals = vals || {};
-  const body = `<div class="loginwrap"><div class="card">
-  <h1 style="text-align:center">📞 All CRM</h1>
-  <p class="mut center">Create an account for your new company — your leads and team data stay completely separate.</p>
+  const body = authShell(`
+  <h1>Create your company account</h1>
+  <p class="mut" style="margin:0 0 14px">Your leads and team data stay completely separate from other companies.</p>
   ${err ? `<div class="flash err">${esc(err)}</div>` : ''}
   <p class="small center">Note: A new company account becomes active <b>after approval</b> — once approved, you get a <b>3-day FREE trial</b>.</p>
   <form method="post" action="/register">
@@ -83,10 +99,9 @@ function registerForm(vals, err) {
     <label>Email</label><input type="email" name="email" required autocomplete="username" value="${esc(vals.email || '')}" placeholder="you@company.com">
     <label>Password</label><input type="password" name="password" required autocomplete="new-password" placeholder="At least 6 characters">
     <label>Confirm Password</label><input type="password" name="confirm" required autocomplete="new-password" placeholder="Re-enter your password">
-    <p style="margin-top:16px"><button class="btn block" type="submit">Create Company →</button></p>
+    <p style="margin-top:20px"><button class="btn block lg" type="submit">Create Company →</button></p>
   </form>
-  <p class="small center" style="margin-top:10px">Already have an account? <a href="/login">Log in →</a></p>
-  </div></div>`;
+  <p class="small center" style="margin-top:14px">Already have an account? <a href="/login"><b>Log in →</b></a></p>`);
   return body;
 }
 
@@ -144,12 +159,11 @@ r.post('/register', (req, res) => {
   audit(d, wsId, userId, 'register-pending', company);
   // No login yet: the workspace stays "pending" until the Super Admin
   // approves it (approval starts the 3-day Trial).
-  const body = `<div class="loginwrap"><div class="card">
-  <h1 style="text-align:center">✅ Request Received!</h1>
+  const body = authShell(`
+  <h1>✅ Request Received!</h1>
   <p>Hello <b>${esc(name)}</b>, your request for company <b>"${esc(company)}"</b> has been received and is now <b>pending approval</b>.</p>
   <p>Once approved, you can log in with <b>${esc(email)}</b> and your <b>3-day FREE trial</b> will start. Please bear with us — we will approve it shortly.</p>
-  <p class="small center" style="margin-top:12px"><a href="/login">Go to the login page →</a></p>
-  </div></div>`;
+  <p class="small center" style="margin-top:14px"><a href="/login"><b>Go to the login page →</b></a></p>`);
   res.send(page(req, { title: 'Request Received', body }));
 });
 

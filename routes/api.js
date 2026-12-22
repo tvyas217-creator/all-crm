@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { getDb } = require('../db');
 const { esc, nowISO, cleanMobile, validMobile, fmtT, timeAgo } = require('../lib/util');
 const { requireAuth } = require('../lib/auth');
+const { avatar, emptyState } = require('../lib/layout');
 const { workspaceAccess, leadRoom } = require('../lib/plans');
 
 const r = express.Router();
@@ -15,9 +16,9 @@ r.get('/api/live', requireAuth, (req, res) => {
   const rows = d.prepare(`SELECT c.*, u.name AS user_name, l.name AS lead_name, l.id AS lid, s.name AS status_name, s.color AS status_color
     FROM calls c JOIN users u ON u.id=c.user_id JOIN leads l ON l.id=c.lead_id LEFT JOIN statuses s ON s.id=c.status_id
     WHERE l.workspace_id=? AND c.state='completed' ORDER BY c.saved_at DESC LIMIT 12`).all(u.workspace_id);
-  const feedHtml = rows.length ? rows.map((c) => `<div class="leadrow"><div class="info"><div class="nm" style="font-size:15px">${esc(c.user_name)} → <a href="/leads/${c.lid}">${esc(c.lead_name)}</a></div>
-    <div class="sub">${c.status_name ? `<span class="chip" style="background:${esc(c.status_color)}">${esc(c.status_name)}</span>` : ''} ${esc(c.remark || '')} · ${timeAgo(c.saved_at)}</div></div></div>`).join('')
-    : '<p class="mut">No call activity yet.</p>';
+  const feedHtml = rows.length ? rows.map((c) => `<div class="leadrow">${avatar(c.user_name, 'sm')}<div class="info"><div class="nm" style="font-size:14.5px">${esc(c.user_name)} <span class="mut" style="font-weight:500">called</span> <a href="/leads/${c.lid}">${esc(c.lead_name)}</a></div>
+    <div class="sub">${c.status_name ? `<span class="chip" style="background:${esc(c.status_color)}">${esc(c.status_name)}</span> ` : ''}${esc(c.remark || '')} · ${timeAgo(c.saved_at)}</div></div></div>`).join('')
+    : emptyState('phone', 'No call activity yet', 'Completed calls will appear here as your team starts calling.');
   const team = (u.role !== 'employee') ? d.prepare(`SELECT u2.id, u2.name,
       EXISTS(SELECT 1 FROM calls c WHERE c.user_id=u2.id AND c.state='started') AS on_call,
       (SELECT MAX(c2.saved_at) FROM calls c2 WHERE c2.user_id=u2.id AND c2.state='completed') AS last_done,

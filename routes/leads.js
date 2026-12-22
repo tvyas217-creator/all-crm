@@ -2,7 +2,7 @@
 const express = require('express');
 const { getDb, touchLead, logEvent, audit } = require('../db');
 const { esc, nowISO, cleanMobile, validMobile, paginate, qs, fmtDT, fmtD, istDate, istDayRange } = require('../lib/util');
-const { page, statusChip, info } = require('../lib/layout');
+const { page, statusChip, info, icon, avatar, pageHead, emptyState } = require('../lib/layout');
 const { requireAuth, requireRole, canAccessLead } = require('../lib/auth');
 const { currentSub, leadCount } = require('../lib/plans');
 
@@ -62,37 +62,42 @@ r.get('/leads', requireAuth, (req, res) => {
       .forEach((t) => { (rowTags[t.lead_id] = rowTags[t.lead_id] || []).push(t.name); });
   }
   const f = req.query;
-  const body = `<h1>👥 Leads <span class="mut" style="font-size:15px">(${total})</span></h1>
-  <form method="get" class="card" style="padding:13px">
-    <div class="rowflex">
-      <input style="flex:2;min-width:170px" type="search" name="q" value="${esc(f.q || '')}" placeholder="🔍 Search by name or number">
-      <select name="status_id" style="flex:1;min-width:130px"><option value="">All Statuses</option>${statuses(d, u.workspace_id).map((s) => `<option value="${s.id}" ${String(f.status_id) === String(s.id) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
-      <select name="source" style="flex:1;min-width:120px"><option value="">All Sources</option>${sources.map((s) => `<option ${f.source === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
-      ${u.role !== 'employee' ? `<select name="assigned" style="flex:1;min-width:130px"><option value="all">All Employees</option><option value="unassigned" ${f.assigned === 'unassigned' ? 'selected' : ''}>Unassigned</option>${employees(d, u.workspace_id).map((e) => `<option value="${e.id}" ${String(f.assigned) === String(e.id) ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>` : ''}
-      <select name="due" style="flex:1;min-width:120px"><option value="">Follow-up: All</option><option value="today" ${f.due === 'today' ? 'selected' : ''}>Due Today</option><option value="overdue" ${f.due === 'overdue' ? 'selected' : ''}>Overdue</option><option value="upcoming" ${f.due === 'upcoming' ? 'selected' : ''}>Upcoming</option></select>
-      <select name="tag_id" style="flex:1;min-width:110px"><option value="">All Tags</option>${tags.map((t) => `<option value="${t.id}" ${String(f.tag_id) === String(t.id) ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
-      <button class="btn sm" type="submit">Filter</button>
-      <a class="btn sm ghost" href="/leads/new">➕ New Lead</a>
-      <a class="btn sm ghost" href="/leads/export${qs(f)}">⬇ Export CSV</a>
-    </div>
+  const body = `${pageHead('Leads', total + ' lead' + (total === 1 ? '' : 's') + (u.role === 'employee' ? ' assigned to you' : ' in this workspace') + ' · sorted by last activity',
+    `<a class="btn ghost" href="/import">${icon('import', 17)} Import</a><a class="btn ghost" href="/leads/export${qs(f)}">Export CSV</a><a class="btn" href="/leads/new">${icon('plus', 17)} Add Lead</a>`)}
+  <form method="get" class="toolbar" role="search">
+      <span class="grow" style="display:flex;align-items:center;gap:8px">${icon('search', 18)}<input type="search" name="q" value="${esc(f.q || '')}" placeholder="Search by name or mobile number…" aria-label="Search leads"></span>
+      <select name="status_id" style="flex:1;min-width:130px" aria-label="Status"><option value="">All Statuses</option>${statuses(d, u.workspace_id).map((s) => `<option value="${s.id}" ${String(f.status_id) === String(s.id) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+      <select name="source" style="flex:1;min-width:120px" aria-label="Source"><option value="">All Sources</option>${sources.map((s) => `<option ${f.source === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+      ${u.role !== 'employee' ? `<select name="assigned" style="flex:1;min-width:130px" aria-label="Assignee"><option value="all">All Employees</option><option value="unassigned" ${f.assigned === 'unassigned' ? 'selected' : ''}>Unassigned</option>${employees(d, u.workspace_id).map((e) => `<option value="${e.id}" ${String(f.assigned) === String(e.id) ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>` : ''}
+      <select name="due" style="flex:1;min-width:120px" aria-label="Follow-up due"><option value="">Follow-up: All</option><option value="today" ${f.due === 'today' ? 'selected' : ''}>Due Today</option><option value="overdue" ${f.due === 'overdue' ? 'selected' : ''}>Overdue</option><option value="upcoming" ${f.due === 'upcoming' ? 'selected' : ''}>Upcoming</option></select>
+      <select name="tag_id" style="flex:1;min-width:110px" aria-label="Tag"><option value="">All Tags</option>${tags.map((t) => `<option value="${t.id}" ${String(f.tag_id) === String(t.id) ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
+      <button class="btn sm" type="submit">Apply Filters</button>
+      ${(f.q || f.status_id || f.source || f.due || f.tag_id || (f.assigned && f.assigned !== 'all')) ? '<a class="btn sm ghost" href="/leads">Clear</a>' : ''}
   </form>
   ${canAssign ? `<form method="post" action="/leads/bulk-assign" id="bulkform">` : ''}
-  <div class="card" style="padding:6px 14px">
-  ${rows.length ? rows.map((l) => `<div class="leadrow">
-    ${canAssign ? `<span class="checkcell"><input type="checkbox" name="lead_ids" value="${l.id}" form="bulkform"></span>` : ''}
-    <div class="info"><a class="nm" href="/leads/${l.id}">${esc(l.name)}</a>
-      <div class="sub">📱 ${esc(l.mobile)} · ${esc(l.city || '')} · ${esc(l.source || '')} · <span class="prio-${l.priority}">${l.priority}</span></div>
-      <div class="sub">${statusChip({ name: l.status_name, color: l.status_color })} <span class="mut">${l.assignee_name ? '👤 ' + esc(l.assignee_name) : '⚠️ Unassigned'}</span> ${(rowTags[l.id] || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</div>
-    </div>
-    <form method="post" action="/calls/start"><input type="hidden" name="lead_id" value="${l.id}"><button class="callbtn" title="Call" type="submit">📞</button></form>
-  </div>`).join('') : '<p class="mut" style="padding:14px 4px">No leads found. Change the filter or add a new lead.</p>'}
+  <div class="card flush">
+  ${rows.length ? `<div class="tblwrap"><table><thead><tr>${canAssign ? '<th class="checkcell"><span class="mut">Select</span></th>' : ''}<th>Lead</th><th>Status</th><th>Priority</th><th>Assigned To</th><th>Last Activity</th><th class="right">Call</th></tr></thead><tbody>
+  ${rows.map((l) => `<tr>
+    ${canAssign ? `<td class="checkcell"><input type="checkbox" name="lead_ids" value="${l.id}" form="bulkform" aria-label="Select ${esc(l.name)}"></td>` : ''}
+    <td><div class="rowflex" style="flex-wrap:nowrap">${avatar(l.name, 'sm')}<div style="min-width:0"><a href="/leads/${l.id}" style="font-weight:700;color:var(--ink)">${esc(l.name)}</a>
+      <div class="mut small">${esc(l.mobile)}${l.city ? ' · ' + esc(l.city) : ''}${l.source ? ' · ' + esc(l.source) : ''}</div>
+      ${(rowTags[l.id] || []).length ? `<div>${(rowTags[l.id] || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}</div></div></td>
+    <td>${statusChip({ name: l.status_name, color: l.status_color })}</td>
+    <td><span class="prio-${l.priority}">${l.priority}</span></td>
+    <td>${l.assignee_name ? `<span class="rowflex" style="flex-wrap:nowrap">${avatar(l.assignee_name, 'sm')}<span>${esc(l.assignee_name)}</span></span>` : '<span class="overdue">Unassigned</span>'}</td>
+    <td class="mut small" style="white-space:nowrap">${l.last_activity_at ? fmtDT(l.last_activity_at) : '—'}</td>
+    <td class="right"><form method="post" action="/calls/start" style="display:inline-flex"><input type="hidden" name="lead_id" value="${l.id}"><button class="callbtn" title="Call ${esc(l.name)}" aria-label="Call ${esc(l.name)}" type="submit">${icon('phone', 20)}</button></form></td>
+  </tr>`).join('')}
+  </tbody></table></div>` : emptyState('leads', 'No leads found', 'No leads match the current filters. Try clearing the filters, or add a new lead to get started.', '<a class="btn" href="/leads/new">' + icon('plus', 17) + ' Add Lead</a> <a class="btn ghost" href="/leads">Clear Filters</a>')}
   </div>
-  ${canAssign ? `<div class="card rowflex"><span><b>Bulk Assign:</b> tick leads above →</span>${info('Bulk Assign gives all ticked leads to one employee. Round-Robin spreads the unassigned leads evenly across all active employees, one by one — handy when a large new list arrives, so no single person is overloaded.')}
-    <select name="user_id" form="bulkform" style="max-width:220px">${employees(d, u.workspace_id).map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>
-    <button class="btn sm blue" form="bulkform" type="submit">Assign</button></form>
+  ${canAssign ? `<div class="card"><div class="card-head" style="padding:0 0 12px;border-bottom:0"><h3>Bulk Assign</h3>${info('Bulk Assign gives all ticked leads to one employee. Round-Robin spreads the unassigned leads evenly across all active employees, one by one — handy when a large new list arrives, so no single person is overloaded.')}</div>
+    <p class="mut small" style="margin:0 0 12px">Tick leads in the table above, choose an employee, then assign — or distribute every unassigned lead evenly with round-robin.</p>
+    <div class="rowflex">
+    <select name="user_id" form="bulkform" style="max-width:240px" aria-label="Assign to employee">${employees(d, u.workspace_id).map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>
+    <button class="btn sm blue" form="bulkform" type="submit">Assign Selected</button></form>
     <form method="post" action="/leads/round-robin" class="rowflex" style="display:inline-flex">
-      <button class="btn sm ghost" type="submit">🔄 Round-Robin (all unassigned)</button></form></div>` : ''}
-  <div class="pager">${pg.page > 1 ? `<a href="/leads${qs({ ...f, page: pg.page - 1 })}">← Previous</a>` : ''}<span class="cur">${pg.page} / ${pg.pages}</span>${pg.page < pg.pages ? `<a href="/leads${qs({ ...f, page: pg.page + 1 })}">Next →</a>` : ''}</div>`;
+      <button class="btn sm ghost" type="submit">Round-Robin (all unassigned)</button></form></div></div>` : ''}
+  <div class="pager">${pg.page > 1 ? `<a href="/leads${qs({ ...f, page: pg.page - 1 })}">← Previous</a>` : ''}<span class="cur">Page ${pg.page} of ${pg.pages}</span>${pg.page < pg.pages ? `<a href="/leads${qs({ ...f, page: pg.page + 1 })}">Next →</a>` : ''}</div>`;
   res.send(page(req, { title: 'Leads', body, active: 'leads' }));
 });
 
@@ -135,23 +140,27 @@ function leadForm(req, lead, errs) {
   const vals = {};
   if (lead) d.prepare('SELECT * FROM lead_custom_values WHERE lead_id=?').all(lead.id).forEach((v) => { vals[v.field_id] = v.value; });
   const v = (k, fb = '') => esc(lead ? (lead[k] ?? fb) : fb);
-  return `<h1>${lead ? '✏️ Edit Lead' : '➕ New Lead'}</h1>
+  return `${pageHead(lead ? 'Edit Lead' : 'Add Lead', lead ? 'Update this lead\'s contact details, status and assignment.' : 'Add a new lead to your pipeline. Name and mobile number are required.',
+    '<a class="btn ghost" href="/leads">← Back to Leads</a>')}
   ${errs ? `<div class="flash err">${esc(errs)}</div>` : ''}
   <form method="post" action="${lead ? '/leads/' + lead.id + '/update' : '/leads'}" class="card">
-    <div class="grid2"><div><label>Name *</label><input name="name" required value="${v('name')}"></div>
-    <div><label>Mobile Number *</label><input name="mobile" required inputmode="numeric" value="${v('mobile')}" placeholder="10-digit mobile"></div>
-    <div><label>Alternate Number</label><input name="alt_mobile" inputmode="numeric" value="${v('alt_mobile')}"></div>
-    <div><label>Email</label><input name="email" type="email" value="${v('email')}"></div>
-    <div><label>City</label><input name="city" value="${v('city')}"></div>
-    <div><label>Source</label><input name="source" value="${v('source')}" placeholder="IndiaMART / Facebook / Walk-in..."></div>
+    <div class="card-head" style="padding:0 0 14px"><h3>Contact Details</h3></div>
+    <div class="grid2"><div><label>Name *</label><input name="name" required value="${v('name')}" placeholder="Full name" autocomplete="name"></div>
+    <div><label>Mobile Number *</label><input name="mobile" required inputmode="numeric" value="${v('mobile')}" placeholder="10-digit mobile"><div class="hint">Used for calling and WhatsApp. Duplicates are blocked automatically.</div></div>
+    <div><label>Alternate Number</label><input name="alt_mobile" inputmode="numeric" value="${v('alt_mobile')}" placeholder="Optional second number"></div>
+    <div><label>Email</label><input name="email" type="email" value="${v('email')}" placeholder="name@example.com" autocomplete="email"></div>
+    <div><label>City</label><input name="city" value="${v('city')}" placeholder="e.g. Bikaner"></div>
+    <div><label>Source</label><input name="source" value="${v('source')}" placeholder="IndiaMART / Facebook / Walk-in..."><div class="hint">Where this lead came from — useful for source-wise reports and filters.</div></div></div>
+    <div class="card-head" style="padding:18px 0 14px;margin-top:6px"><h3>Pipeline</h3></div>
+    <div class="grid2">
     <div><label>Status</label><select name="status_id">${statuses(d, u.workspace_id).map((s) => `<option value="${s.id}" ${lead && lead.status_id === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
-    <div><label>Priority</label><select name="priority">${['Hot', 'Warm', 'Cold'].map((p) => `<option ${lead && lead.priority === p ? 'selected' : ''}>${p}</option>`).join('')}</select></div>
-    ${u.role !== 'employee' ? `<div><label>Assign To</label><select name="assigned_to"><option value="">— Unassigned —</option>${employees(d, u.workspace_id).map((e) => `<option value="${e.id}" ${lead && lead.assigned_to === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select></div>` : ''}
+    <div><label>Priority</label><select name="priority">${['Hot', 'Warm', 'Cold'].map((p) => `<option ${lead && lead.priority === p ? 'selected' : ''}>${p}</option>`).join('')}</select><div class="hint">Hot leads should be called first.</div></div>
+    ${u.role !== 'employee' ? `<div><label>Assign To</label><select name="assigned_to"><option value="">— Unassigned —</option>${employees(d, u.workspace_id).map((e) => `<option value="${e.id}" ${lead && lead.assigned_to === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select><div class="hint">The employee who will own and call this lead.</div></div>` : ''}
     ${fields.map((fld) => `<div><label>${esc(fld.name)}</label>${fld.type === 'dropdown'
       ? `<select name="cf_${fld.id}"><option value="">—</option>${(fld.options || '').split(',').map((o) => `<option ${vals[fld.id] === o.trim() ? 'selected' : ''}>${esc(o.trim())}</option>`).join('')}</select>`
       : `<input name="cf_${fld.id}" type="${fld.type === 'number' ? 'number' : fld.type === 'date' ? 'date' : 'text'}" value="${esc(vals[fld.id] || '')}">`}</div>`).join('')}
     </div>
-    <p style="margin-top:16px"><button class="btn" type="submit">${lead ? 'Save' : 'Add Lead'}</button> <a class="btn ghost" href="/leads">Cancel</a></p>
+    <div class="rowflex" style="margin-top:20px;padding-top:16px;border-top:1px solid var(--line2)"><button class="btn" type="submit">${icon('check', 17)} ${lead ? 'Save Changes' : 'Add Lead'}</button> <a class="btn ghost" href="/leads">Cancel</a></div>
   </form>`;
 }
 
@@ -256,81 +265,93 @@ r.get('/leads/:id', requireAuth, (req, res) => {
   const items = [];
   d.prepare('SELECT c.*, s.name AS status_name, s.color AS status_color, un.name AS user_name FROM calls c LEFT JOIN statuses s ON s.id=c.status_id LEFT JOIN users un ON un.id=c.user_id WHERE c.lead_id=?').all(lead.id)
     .forEach((c) => {
-      if (c.state === 'completed') items.push({ ts: c.saved_at, html: `📞 <b>${esc(c.user_name || '')}</b> — ${c.direction === 'incoming' ? 'Incoming' : 'Outgoing'} call ${c.status_name ? `<span class="chip" style="background:${esc(c.status_color)}">${esc(c.status_name)}</span>` : ''}${c.duration_sec ? ` · ${c.duration_sec}s` : ''}${c.remark ? `<br>${esc(c.remark)}` : ''}${c.follow_up_at ? `<br><span class="mut">⏰ Follow-up: ${fmtDT(c.follow_up_at)}</span>` : ''}` });
-      else if (c.state === 'started') items.push({ ts: c.started_at, html: `📞 <b>${esc(c.user_name || '')}</b> started a call — disposition pending` });
+      if (c.state === 'completed') items.push({ ts: c.saved_at, html: `<b>${c.direction === 'incoming' ? 'Incoming' : 'Outgoing'} call</b> · ${esc(c.user_name || '')} ${c.status_name ? `<span class="chip" style="background:${esc(c.status_color)}">${esc(c.status_name)}</span>` : ''}${c.duration_sec ? ` · ${c.duration_sec}s` : ''}${c.remark ? `<br>${esc(c.remark)}` : ''}${c.follow_up_at ? `<br><span class="mut">Follow-up: ${fmtDT(c.follow_up_at)}</span>` : ''}` });
+      else if (c.state === 'started') items.push({ ts: c.started_at, html: `<b>Call started</b> · ${esc(c.user_name || '')} — disposition pending` });
     });
   d.prepare('SELECT f.*, un.name AS user_name FROM follow_ups f LEFT JOIN users un ON un.id=f.user_id WHERE f.lead_id=?').all(lead.id)
-    .forEach((f) => items.push({ ts: f.created_at, html: `⏰ Follow-up set — <b>${fmtDT(f.due_at)}</b> (${esc(f.user_name || '')}) ${f.done ? '· ✅ Done ' + fmtDT(f.done_at) : ''}` }));
+    .forEach((f) => items.push({ ts: f.created_at, html: `<b>Follow-up set</b> — <b>${fmtDT(f.due_at)}</b> (${esc(f.user_name || '')}) ${f.done ? '· <span class="due-today">Done</span> ' + fmtDT(f.done_at) : ''}` }));
   d.prepare('SELECT w.*, un.name AS user_name FROM whatsapp_logs w LEFT JOIN users un ON un.id=w.user_id WHERE w.lead_id=?').all(lead.id)
-    .forEach((w) => items.push({ ts: w.created_at, html: `💬 WhatsApp sent (${esc(w.user_name || '')})<br><span class="mut">${esc((w.message || '').slice(0, 120))}</span>` }));
+    .forEach((w) => items.push({ ts: w.created_at, html: `<b>WhatsApp sent</b> (${esc(w.user_name || '')})<br><span class="mut">${esc((w.message || '').slice(0, 120))}</span>` }));
   d.prepare('SELECT e.*, un.name AS user_name FROM timeline_events e LEFT JOIN users un ON un.id=e.user_id WHERE e.lead_id=?').all(lead.id)
-    .forEach((e) => items.push({ ts: e.created_at, html: `${e.type === 'note' ? '📝' : e.type === 'status' ? '🔄' : e.type === 'transfer' || e.type === 'assignment' ? '👤' : '✨'} ${esc(e.text)}${e.type === 'note' && e.user_name ? ` — <span class="mut">${esc(e.user_name)}</span>` : ''}` }));
+    .forEach((e) => items.push({ ts: e.created_at, html: `${e.type === 'note' ? '<b>Note:</b> ' : ''}${esc(e.text)}${e.type === 'note' && e.user_name ? ` — <span class="mut">${esc(e.user_name)}</span>` : ''}` }));
   items.sort((a, b) => (a.ts < b.ts ? 1 : -1));
 
   const recordings = d.prepare('SELECT * FROM call_recordings WHERE lead_id=? ORDER BY recorded_at DESC, id DESC').all(lead.id);
-  const recordingsCard = `<div class="card"><h3 style="margin-top:0">🎙️ Call Recordings ${info('These recordings come from the RMDialer app and are matched to this lead automatically by phone number. Press play to listen here. If a recording is missing, check Settings → RMDialer Recording Sync.')}</h3>
+  const recordingsCard = `<div class="card flush"><div class="card-head"><h3>Call Recordings</h3>${info('These recordings come from the RMDialer app and are matched to this lead automatically by phone number. Press play to listen here. If a recording is missing, check Settings → RMDialer Recording Sync.')}</div>
+    <div class="card-body" style="padding-top:6px;padding-bottom:6px">
     ${recordings.length ? recordings.map((rec) => `<div class="leadrow">
-      <div class="info"><div><b>${fmtDT(rec.recorded_at)}</b> · ⏱ ${fmtDur(rec.duration_seconds)}${rec.recorded_by_name ? ' · 👤 ' + esc(rec.recorded_by_name) : ''}</div>
+      <div class="info"><div><b>${fmtDT(rec.recorded_at)}</b> <span class="mut">· ${fmtDur(rec.duration_seconds)}${rec.recorded_by_name ? ' · ' + esc(rec.recorded_by_name) : ''}</span></div>
       <div class="sub">${esc(rec.file_name || '')}</div></div>
       ${rec.recording_url ? `<audio controls preload="none" src="${esc(rec.recording_url)}" style="max-width:230px;height:38px;flex:none"></audio>` : ''}
-    </div>`).join('') : '<p class="mut" style="margin:0">No recordings yet. Recordings from RMDialer appear here automatically once sync is on.</p>'}
+    </div>`).join('') : emptyState('recordings', 'No recordings yet', 'Recordings from RMDialer appear here automatically once sync is on.')}
+    </div>
   </div>`;
 
-  const body = `<p><a href="/leads">← All Leads</a></p>
+  const body = `<p class="small" style="margin:0 0 12px"><a href="/leads">← All Leads</a></p>
   <div class="card">
-    <div class="rowflex" style="justify-content:space-between"><div>
-      <h1 style="margin:0">${esc(lead.name)} <span class="prio-${lead.priority}" style="font-size:15px">${lead.priority}</span></h1>
-      <p class="mut" style="margin:4px 0">📱 ${esc(lead.mobile)}${lead.alt_mobile ? ' · ' + esc(lead.alt_mobile) : ''} · ${esc(lead.city || '')} · Source: ${esc(lead.source || '—')}<br>
-      👤 Owner: <b>${esc(userName(d, lead.assigned_to))}</b> · Lead #${lead.id} · Created: ${fmtD(lead.created_at)}</p>
-    </div><div>${statusChip(st)}</div></div>
-    <div class="rowflex" style="margin-top:10px">
-      <form method="post" action="/calls/start"><input type="hidden" name="lead_id" value="${lead.id}"><input type="hidden" name="return_to" value="/leads/${lead.id}"><button class="btn" type="submit">📞 Call Now</button></form>
-      ${templates.length ? `<span class="rowflex"><select id="wa_tpl" style="max-width:200px">${templates.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select><button class="btn" style="background:#25d366" type="button" onclick="sendWA()">💬 WhatsApp</button></span>` : ''}
-      <a class="btn ghost" href="/leads/${lead.id}/edit">✏️ Edit</a>
-      ${u.role !== 'employee' ? `<form method="post" action="/leads/${lead.id}/delete" onsubmit="return confirm('Are you sure you want to delete this lead?')"><button class="btn red sm" type="submit">Delete</button></form>` : ''}
+    <div class="rowflex" style="justify-content:space-between;align-items:flex-start">
+      <div class="rowflex" style="flex-wrap:nowrap;align-items:flex-start">${avatar(lead.name, 'lg')}<div>
+        <h1 style="margin:0">${esc(lead.name)}</h1>
+        <div class="rowflex" style="margin-top:6px">${statusChip(st)}<span class="prio-${lead.priority}">${lead.priority} priority</span><span class="mut small">Lead #${lead.id}</span></div>
+        <p class="mut" style="margin:8px 0 0">${esc(lead.mobile)}${lead.alt_mobile ? ' · Alt: ' + esc(lead.alt_mobile) : ''}${lead.city ? ' · ' + esc(lead.city) : ''} · Source: ${esc(lead.source || '—')}<br>
+        Owner: <b>${esc(userName(d, lead.assigned_to))}</b> · Created: ${fmtD(lead.created_at)}${lead.last_activity_at ? ' · Last activity: ' + fmtDT(lead.last_activity_at) : ''}</p>
+      </div></div>
+      <div class="rowflex">
+        <form method="post" action="/calls/start"><input type="hidden" name="lead_id" value="${lead.id}"><input type="hidden" name="return_to" value="/leads/${lead.id}"><button class="btn lg" type="submit">${icon('phone', 18)} Call Now</button></form>
+        ${templates.length ? `<span class="rowflex"><select id="wa_tpl" style="max-width:200px" aria-label="WhatsApp template">${templates.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select><button class="btn lg" style="background:#25d366;border-color:#25d366" type="button" onclick="sendWA()">WhatsApp</button></span>` : ''}
+        <a class="btn ghost lg" href="/leads/${lead.id}/edit">Edit</a>
+        ${u.role !== 'employee' ? `<form method="post" action="/leads/${lead.id}/delete" onsubmit="return confirm('Are you sure you want to delete this lead?')"><button class="btn danger-ghost lg" type="submit">Delete</button></form>` : ''}
+      </div>
     </div>
     <script>function sendWA(){var t=document.getElementById('wa_tpl').value;fetch('/leads/${lead.id}/whatsapp',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({template_id:t})}).then(function(r){return r.json()}).then(function(j){if(j.ok){window.open(j.url,'_blank');location.reload()}else alert(j.error||'Error')})}</script>
-    <dl class="kv" style="margin-top:14px">
+    ${(lead.email || fields.some((f) => vals[f.id])) ? `<dl class="kv" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line2)">
       ${lead.email ? `<dt>Email</dt><dd>${esc(lead.email)}</dd>` : ''}
       ${fields.filter((f) => vals[f.id]).map((f) => `<dt>${esc(f.name)}</dt><dd>${esc(vals[f.id])}</dd>`).join('')}
-    </dl>
-    <div style="margin-top:8px">${leadTags.map((t) => `<span class="tag">${esc(t.name)} <a href="#" onclick="document.getElementById('untag_${t.id}').submit();return false" style="color:#991b1b">✕</a></span><form id="untag_${t.id}" method="post" action="/leads/${lead.id}/tags/remove" style="display:none"><input type="hidden" name="tag_id" value="${t.id}"></form>`).join('')}
-    <form method="post" action="/leads/${lead.id}/tags/add" class="rowflex" style="margin-top:6px">
-      <select name="tag_id" style="max-width:200px">${allTags.filter((t) => !leadTags.some((x) => x.id === t.id)).map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select>
+    </dl>` : ''}
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line2)">
+      <div class="small mut" style="font-weight:700;margin-bottom:6px">TAGS</div>
+      ${leadTags.length ? leadTags.map((t) => `<span class="tag">${esc(t.name)} <a href="#" onclick="document.getElementById('untag_${t.id}').submit();return false" style="color:#991b1b" aria-label="Remove tag ${esc(t.name)}">✕</a></span><form id="untag_${t.id}" method="post" action="/leads/${lead.id}/tags/remove" style="display:none"><input type="hidden" name="tag_id" value="${t.id}"></form>`).join('') : '<span class="mut small">No tags yet.</span>'}
+    <form method="post" action="/leads/${lead.id}/tags/add" class="rowflex" style="margin-top:8px">
+      <select name="tag_id" style="max-width:200px" aria-label="Existing tag">${allTags.filter((t) => !leadTags.some((x) => x.id === t.id)).map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select>
       <input name="new_tag" placeholder="or type a new tag" style="max-width:180px">
-      <button class="btn sm ghost" type="submit">+ Tag</button></form></div>
+      <button class="btn sm ghost" type="submit">${icon('plus', 15)} Add Tag</button></form></div>
   </div>
 
-  <div class="card"><h3 style="margin-top:0">🔄 Change Status</h3>
-    <form method="post" action="/leads/${lead.id}/status" class="rowflex">
-      <select name="status_id" style="max-width:240px">${statuses(d, u.workspace_id).map((s) => `<option value="${s.id}" ${lead.status_id === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
-      <button class="btn sm" type="submit">Save Status</button></form>
-    ${u.role !== 'employee' ? `<h3>👤 Transfer / Assign</h3>
-    <form method="post" action="/leads/${lead.id}/transfer" class="rowflex">
-      <select name="user_id" style="max-width:240px"><option value="">— Unassigned —</option>${employees(d, u.workspace_id).map((e) => `<option value="${e.id}" ${lead.assigned_to === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
-      <button class="btn sm blue" type="submit">Assign</button></form>` : ''}
+  <div class="cols">
+  <div>
+  <div class="card flush"><div class="card-head"><h3>Activity Timeline</h3><span class="mut small">${items.length} event${items.length === 1 ? '' : 's'}</span></div>
+    <div class="card-body">${items.length ? `<div class="tl">${items.map((i) => `<div class="ev"><div>${i.html}</div><div class="when">${fmtDT(i.ts)}</div></div>`).join('')}</div>` : emptyState('inbox', 'No activity yet', 'Calls, notes, status changes and follow-ups for this lead will appear here.')}</div>
+  </div>
+  ${recordingsCard}
+  </div>
+  <div>
+  <div class="card"><h3 style="margin-top:0">Lead Status</h3>
+    <form method="post" action="/leads/${lead.id}/status">
+      <label>Current Status</label>
+      <select name="status_id">${statuses(d, u.workspace_id).map((s) => `<option value="${s.id}" ${lead.status_id === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+      <p style="margin:12px 0 0"><button class="btn sm block" type="submit">Save Status</button></p></form>
+    ${u.role !== 'employee' ? `<h3 style="margin-top:20px">Transfer / Assign</h3>
+    <form method="post" action="/leads/${lead.id}/transfer">
+      <label>Owner</label>
+      <select name="user_id"><option value="">— Unassigned —</option>${employees(d, u.workspace_id).map((e) => `<option value="${e.id}" ${lead.assigned_to === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
+      <p style="margin:12px 0 0"><button class="btn sm blue block" type="submit">Assign Lead</button></p></form>` : ''}
   </div>
 
-  <details class="fold"><summary>➕ Add a Manual Call Log (incoming/outgoing)</summary>
+  <div class="card"><h3 style="margin-top:0">Add a Note</h3>
+    <form method="post" action="/leads/${lead.id}/note"><textarea name="note" required placeholder="A note about this lead..."></textarea>
+    <p style="margin:12px 0 0"><button class="btn sm block" type="submit">Save Note</button></p></form></div>
+
+  <details class="fold" style="margin:0"><summary>Add a Manual Call Log (incoming/outgoing)</summary>
     <form method="post" action="/calls/log">
       <input type="hidden" name="lead_id" value="${lead.id}">
-      <div class="grid2">
       <div><label>Direction</label><select name="direction"><option value="outgoing">Outgoing (I called)</option><option value="incoming">Incoming (the lead called)</option></select></div>
       <div><label>Status</label><select name="status_id">${statuses(d, u.workspace_id).map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></div>
       <div><label>Duration (sec, optional)</label><input type="number" name="duration_sec" min="0" placeholder="120"></div>
-      <div><label>Follow-up Date (optional)</label><input type="date" name="follow_up_date"></div></div>
+      <div><label>Follow-up Date (optional)</label><input type="date" name="follow_up_date"></div>
       <label>Remark</label><textarea name="remark" placeholder="What was discussed on the call..."></textarea>
-      <p><button class="btn sm" type="submit">Save Call Log</button></p>
+      <p><button class="btn sm block" type="submit">Save Call Log</button></p>
     </form></details>
-
-  <div class="card"><h3 style="margin-top:0">📝 Add a Note</h3>
-    <form method="post" action="/leads/${lead.id}/note"><textarea name="note" required placeholder="A note about this lead..."></textarea>
-    <p><button class="btn sm" type="submit">Save Note</button></p></form></div>
-
-  ${recordingsCard}
-
-  <div class="card"><h3 style="margin-top:0">🕒 Full Record (Timeline)</h3>
-    <div class="tl">${items.length ? items.map((i) => `<div class="ev"><div>${i.html}</div><div class="when">${fmtDT(i.ts)}</div></div>`).join('') : '<p class="mut">No activity yet.</p>'}</div>
+  </div>
   </div>`;
   res.send(page(req, { title: lead.name, body, active: 'leads' }));
 });

@@ -2,7 +2,7 @@
 const express = require('express');
 const { getDb, touchLead, logEvent } = require('../db');
 const { esc, nowISO, fmtDT, istDate, addDaysIST, istToISO } = require('../lib/util');
-const { page, info } = require('../lib/layout');
+const { page, info, icon, avatar, pageHead, emptyState } = require('../lib/layout');
 const { requireAuth, canAccessLead } = require('../lib/auth');
 
 const r = express.Router();
@@ -23,14 +23,18 @@ r.post('/calls/start', requireAuth, (req, res) => {
   const callId = d.prepare(`INSERT INTO calls (lead_id, user_id, direction, state, started_at, created_via, session_id) VALUES (?,?, 'outgoing', 'started', ?, ?, ?)`)
     .run(lead.id, u.id, nowISO(), via, sessionId).lastInsertRowid;
   const ret = req.body.return_to || ('/leads/' + lead.id);
-  const body = `<div class="card bigcall">
-    <p class="mut" style="margin:0">📞 Calling — <b>${esc(lead.name)}</b></p>
+  const body = `<div class="dialer-hero"><div class="bigcall" style="padding:14px 6px">
+    <div class="rowflex" style="justify-content:center">${avatar(lead.name, 'lg')}</div>
+    <p class="mut" style="margin:12px 0 0">Calling</p>
+    <h1 style="color:#fff;margin:2px 0 0">${esc(lead.name)}</h1>
     <div class="num">+91 ${esc(lead.mobile)}</div>
-    <p class="mut">Your phone's regular dialer will open — the call goes through your own SIM.<br>On a PC? Please dial this number from your phone.</p>
-    <p><a class="btn block" href="tel:+91${esc(lead.mobile)}" style="font-size:19px">📞 Open Dialer — Make the Call</a></p>
-    <p><a class="btn blue block" href="/calls/${callId}/disposition?return_to=${encodeURIComponent(ret)}">✅ Call Done — Add Status / Remark</a></p>
-    <form method="post" action="/calls/${callId}/cancel"><input type="hidden" name="return_to" value="${esc(ret)}"><button class="btn ghost block" type="submit">❌ Cancel Call (tapped by mistake)</button></form>
-    <p class="small mut">Note: This call attempt is saved in the CRM — your manager can see live that the call has started.</p>
+    <p class="mut" style="max-width:520px;margin:8px auto 0">Your phone's regular dialer will open — the call goes through your own SIM.<br>On a PC? Please dial this number from your phone.</p>
+  </div></div>
+  <div class="card">
+    <p style="margin:0 0 10px"><a class="btn lg block" href="tel:+91${esc(lead.mobile)}">${icon('phone', 19)} Open Dialer — Make the Call</a></p>
+    <p style="margin:0 0 10px"><a class="btn blue lg block" href="/calls/${callId}/disposition?return_to=${encodeURIComponent(ret)}">${icon('check', 19)} Call Done — Add Status / Remark</a></p>
+    <form method="post" action="/calls/${callId}/cancel" style="margin:0"><input type="hidden" name="return_to" value="${esc(ret)}"><button class="btn ghost block" type="submit">Cancel Call (tapped by mistake)</button></form>
+    <p class="small mut center" style="margin:14px 0 0">This call attempt is saved in the CRM — your manager can see live that the call has started.</p>
   </div>
   <script>setTimeout(function(){try{window.location.href='tel:+91${esc(lead.mobile)}'}catch(e){}},600)</script>`;
   res.send(page(req, { title: 'Calling ' + lead.name, body, active: 'dialer' }));
@@ -41,12 +45,11 @@ r.get('/pending', requireAuth, (req, res) => {
   const d = getDb(); const u = req.user;
   const rows = d.prepare(`SELECT c.*, l.name AS lead_name, l.mobile FROM calls c JOIN leads l ON l.id=c.lead_id
     WHERE c.user_id=? AND c.state='started' ORDER BY c.started_at DESC`).all(u.id);
-  const body = `<h1>📝 Pending Dispositions (${rows.length})</h1>
-  <p class="mut">These calls still need a status / remark. It is best to fill it in right after the call.</p>
-  <div class="card" style="padding:6px 14px">${rows.length ? rows.map((c) => `<div class="leadrow"><div class="info">
-    <a class="nm" href="/calls/${c.id}/disposition">${esc(c.lead_name)}</a>
-    <div class="sub">📱 ${esc(c.mobile)} · call started: ${fmtDT(c.started_at)}</div></div>
-    <a class="btn sm" href="/calls/${c.id}/disposition">Fill In →</a></div>`).join('') : '<p class="mut" style="padding:12px 4px">No pending dispositions. Great work! 🎉</p>'}</div>`;
+  const body = `${pageHead('Pending Dispositions', rows.length ? rows.length + ' call' + (rows.length === 1 ? '' : 's') + ' still need a status and remark. It is best to fill it in right after the call.' : 'Every call has its status and remark filled in.')}
+  <div class="card flush">${rows.length ? `<div class="card-body" style="padding-top:6px;padding-bottom:6px">${rows.map((c) => `<div class="leadrow">${avatar(c.lead_name)}
+    <div class="info"><a class="nm" href="/calls/${c.id}/disposition" style="color:var(--ink)">${esc(c.lead_name)}</a>
+    <div class="sub">${esc(c.mobile)} · call started ${fmtDT(c.started_at)}</div></div>
+    <a class="btn sm" href="/calls/${c.id}/disposition">Fill In →</a></div>`).join('')}</div>` : emptyState('check', 'All caught up', 'No pending dispositions. Great work — every call is logged.', '<a class="btn" href="/dialer">' + icon('dialer', 17) + ' Open Auto Dialer</a>')}</div>`;
   res.send(page(req, { title: 'Pending Dispositions', body, active: 'pending' }));
 });
 
@@ -58,27 +61,31 @@ r.get('/calls/:id/disposition', requireAuth, (req, res) => {
   const lead = getLead(d, call.lead_id);
   const sts = d.prepare('SELECT * FROM statuses WHERE workspace_id=? ORDER BY sort').all(u.workspace_id);
   const ret = req.query.return_to || ('/leads/' + lead.id);
-  const body = `<h1>✅ Call Completed — ${esc(lead.name)}${info('Fill this in right after every call: choose what happened (the status), write a short remark, and set a follow-up if one is needed. Saving moves the lead to the chosen status and creates the follow-up reminder.')}</h1>
-  <p class="mut">📱 ${esc(lead.mobile)} · Save in just 2–3 taps.</p>
+  const body = `${pageHead('After-Call Sheet', 'Save the outcome in 2–3 taps — the lead status and any follow-up are updated automatically.' + info('Fill this in right after every call: choose what happened (the status), write a short remark, and set a follow-up if one is needed. Saving moves the lead to the chosen status and creates the follow-up reminder.'))}
+  <div class="card"><div class="rowflex" style="flex-wrap:nowrap">${avatar(lead.name, 'lg')}<div>
+    <div style="font-weight:800;font-size:18px">${esc(lead.name)}</div>
+    <div class="mut">${esc(lead.mobile)}${lead.city ? ' · ' + esc(lead.city) : ''}${lead.source ? ' · ' + esc(lead.source) : ''}</div>
+  </div></div></div>
   <form method="post" action="/calls/${call.id}/complete" class="card">
     <input type="hidden" name="return_to" value="${esc(ret)}">
-    <label>1️⃣ Choose the Call Status *</label>
+    <label style="margin-top:0">1. Choose the Call Status *</label>
     <div class="statuschips">${sts.map((s, i) => `<label><input type="radio" name="status_id" value="${s.id}" ${i === 0 ? 'required' : ''}><span>${esc(s.name)}</span></label>`).join('')}</div>
-    <label>2️⃣ Remark (what was discussed)</label>
+    <label>2. Remark (what was discussed)</label>
     <textarea name="remark" id="remark" placeholder="Write in your own words..."></textarea>
     <div class="quickchips">${['Call back later', 'Sent on WhatsApp', 'Shared the price — they are thinking it over', 'Was busy', 'Will confirm after asking family', 'Spoke to the gatekeeper'].map((q) => `<button type="button" onclick="var t=document.getElementById('remark');t.value=(t.value?t.value+' ':'')+'${q}'">${q}</button>`).join('')}</div>
-    <label>3️⃣ When is the next follow-up?</label>
+    <div class="hint">Tap a suggestion to add it to the remark.</div>
+    <label>3. When is the next follow-up?</label>
     <div class="statuschips">
-      <label><input type="radio" name="fu" value="none" checked><span>❌ Not needed</span></label>
+      <label><input type="radio" name="fu" value="none" checked><span>Not needed</span></label>
       <label><input type="radio" name="fu" value="tomorrow"><span>Tomorrow</span></label>
       <label><input type="radio" name="fu" value="2days"><span>In 2 Days</span></label>
       <label><input type="radio" name="fu" value="week"><span>In 1 Week</span></label>
-      <label><input type="radio" name="fu" value="custom"><span>📅 Pick a Date</span></label>
+      <label><input type="radio" name="fu" value="custom"><span>Pick a Date</span></label>
     </div>
-    <div class="grid2"><div><label>Custom Follow-up Date/Time</label><input type="datetime-local" name="fu_custom"></div>
+    <div class="grid2"><div><label>Custom Follow-up Date/Time</label><input type="datetime-local" name="fu_custom"><div class="hint">Only needed if you picked “Pick a Date” above.</div></div>
     <div><label>Call Duration (seconds, optional)</label><input type="number" name="duration_sec" min="0" placeholder="e.g. 120"></div></div>
     <p class="small mut">Note: In Phase 1 the browser cannot read your phone's call duration automatically, so entering it manually is optional. It will sync automatically with the Phase 2 Android app.</p>
-    <p style="margin-top:14px"><button class="btn block" type="submit" style="font-size:18px">💾 Save</button></p>
+    <p style="margin:16px 0 0"><button class="btn lg block" type="submit">${icon('check', 18)} Save Disposition</button></p>
   </form>`;
   res.send(page(req, { title: 'After-Call Sheet', body, active: 'pending' }));
 });

@@ -1,8 +1,8 @@
 'use strict';
 const express = require('express');
 const { getDb, touchLead } = require('../db');
-const { esc, nowISO, fmtDT, istDate, istDayRange, istToISO } = require('../lib/util');
-const { page, info } = require('../lib/layout');
+const { esc, nowISO, fmtDT, fmtD, istDate, istDayRange, istToISO } = require('../lib/util');
+const { page, info, icon, avatar, pageHead, emptyState } = require('../lib/layout');
 const { requireAuth } = require('../lib/auth');
 
 const r = express.Router();
@@ -27,22 +27,37 @@ r.get('/followups', requireAuth, (req, res) => {
     overdue: d.prepare(`SELECT COUNT(*) c FROM follow_ups f JOIN leads l ON l.id=f.lead_id WHERE ${teamView ? 'l.workspace_id=?' : 'f.user_id=?'} AND f.done=0 AND f.due_at<?`).get(teamView ? u.workspace_id : u.id, t0).c,
     upcoming: d.prepare(`SELECT COUNT(*) c FROM follow_ups f JOIN leads l ON l.id=f.lead_id WHERE ${teamView ? 'l.workspace_id=?' : 'f.user_id=?'} AND f.done=0 AND f.due_at>=?`).get(teamView ? u.workspace_id : u.id, t1).c,
   };
-  const body = `<h1>⏰ Follow-Ups${info('Follow-ups are your call reminders, set from the after-call sheet. Today shows what is due today, Overdue shows missed ones, and Upcoming shows future ones. Mark a follow-up Done when finished, or Reschedule it to a later date. Managers can switch between their own follow-ups and the whole team\'s.')}</h1>
-  <div class="rowflex" style="margin-bottom:12px">
-    <a class="btn sm ${tab === 'today' ? '' : 'ghost'}" href="/followups?tab=today${teamView ? '&scope=team' : ''}">Today (${counts.today})</a>
-    <a class="btn sm ${tab === 'overdue' ? 'red' : 'ghost'}" href="/followups?tab=overdue${teamView ? '&scope=team' : ''}">Overdue (${counts.overdue})</a>
-    <a class="btn sm ${tab === 'upcoming' ? '' : 'ghost'}" href="/followups?tab=upcoming${teamView ? '&scope=team' : ''}">Upcoming (${counts.upcoming})</a>
-    ${u.role !== 'employee' ? `<a class="btn sm ghost" href="/followups?tab=${tab}${teamView ? '' : '&scope=team'}">${teamView ? '👤 Mine Only' : '👥 Whole Team'}</a>` : ''}
+  const groups = [];
+  rows.forEach((f) => {
+    const key = istDate(new Date(f.due_at));
+    const g = groups[groups.length - 1];
+    if (g && g.key === key) g.items.push(f);
+    else groups.push({ key, label: key === today ? 'Today · ' + fmtD(f.due_at) : fmtD(f.due_at), items: [f] });
+  });
+  const emptyCopy = {
+    today: ['Nothing due today', 'No follow-ups are scheduled for today. Check Upcoming to plan ahead, or set a follow-up from the after-call sheet.'],
+    overdue: ['No overdue follow-ups', 'Nothing is overdue — every follow-up is on track. Great work!'],
+    upcoming: ['Nothing upcoming', 'No future follow-ups are scheduled yet. They are created from the after-call sheet when you pick a follow-up date.'],
+  }[tab];
+  const body = `${pageHead('Follow-Ups', (teamView ? 'Whole team' : 'Your') + ' call reminders — call the lead, then mark Done or reschedule.' + info('Follow-ups are your call reminders, set from the after-call sheet. Today shows what is due today, Overdue shows missed ones, and Upcoming shows future ones. Mark a follow-up Done when finished, or Reschedule it to a later date. Managers can switch between their own follow-ups and the whole team\'s.'),
+    u.role !== 'employee' ? `<a class="btn ghost" href="/followups?tab=${tab}${teamView ? '' : '&scope=team'}">${teamView ? 'Mine Only' : 'Whole Team'}</a>` : '')}
+  <div class="tabs" role="tablist">
+    <a class="${tab === 'today' ? 'on' : ''}" href="/followups?tab=today${teamView ? '&scope=team' : ''}">Today (${counts.today})</a>
+    <a class="${tab === 'overdue' ? 'on' : ''}" href="/followups?tab=overdue${teamView ? '&scope=team' : ''}">Overdue (${counts.overdue})</a>
+    <a class="${tab === 'upcoming' ? 'on' : ''}" href="/followups?tab=upcoming${teamView ? '&scope=team' : ''}">Upcoming (${counts.upcoming})</a>
   </div>
-  <div class="card" style="padding:6px 14px">${rows.length ? rows.map((f) => `<div class="leadrow"><div class="info">
-      <a class="nm" href="/leads/${f.lead_id}">${esc(f.lead_name)}</a>
-      <div class="sub">📱 ${esc(f.lead_mobile)} · <span class="${tab === 'overdue' ? 'overdue' : tab === 'today' ? 'due-today' : ''}">⏰ ${fmtDT(f.due_at)}</span>${teamView ? ' · 👤 ' + esc(f.owner_name || '') : ''}${f.note ? '<br>' + esc(f.note) : ''}</div></div>
-      <form method="post" action="/calls/start"><input type="hidden" name="lead_id" value="${f.lead_id}"><input type="hidden" name="return_to" value="/followups?tab=${tab}"><button class="callbtn" type="submit" title="Call">📞</button></form>
+  ${rows.length ? groups.map((g) => `<div class="card flush"><div class="card-head"><h3 class="${tab === 'overdue' ? 'overdue' : tab === 'today' ? 'due-today' : ''}">${esc(g.label)}</h3><span class="mut small">${g.items.length} follow-up${g.items.length === 1 ? '' : 's'}</span></div>
+    <div class="card-body" style="padding-top:6px;padding-bottom:6px">${g.items.map((f) => `<div style="border-bottom:1px solid var(--line2);padding-bottom:11px"><div class="leadrow" style="border-bottom:0;padding-bottom:6px">${avatar(f.lead_name)}
+      <div class="info"><a class="nm" href="/leads/${f.lead_id}" style="color:var(--ink)">${esc(f.lead_name)}</a>
+      <div class="sub">${esc(f.lead_mobile)} · <span class="${tab === 'overdue' ? 'overdue' : tab === 'today' ? 'due-today' : ''}">Due ${fmtDT(f.due_at)}</span>${teamView && f.owner_name ? ' · Owner: ' + esc(f.owner_name) : ''}</div>
+      ${f.note ? `<div class="sub" style="white-space:normal">${esc(f.note)}</div>` : ''}</div>
+      <form method="post" action="/calls/start" style="margin:0"><input type="hidden" name="lead_id" value="${f.lead_id}"><input type="hidden" name="return_to" value="/followups?tab=${tab}"><button class="callbtn" type="submit" title="Call ${esc(f.lead_name)}" aria-label="Call ${esc(f.lead_name)}">${icon('phone', 20)}</button></form>
     </div>
-    <div class="rowflex" style="padding:0 4px 11px">
-      <form method="post" action="/followups/${f.id}/done"><button class="btn sm" type="submit">✅ Done</button></form>
-      <form method="post" action="/followups/${f.id}/reschedule" class="rowflex"><input type="date" name="date" required style="min-height:38px;max-width:170px"><button class="btn sm ghost" type="submit">📅 Reschedule</button></form>
-    </div>`).join('') : '<p class="mut" style="padding:12px 4px">No follow-ups in this tab. 🎉</p>'}</div>`;
+    <div class="rowflex" style="padding:0 4px">
+      <form method="post" action="/followups/${f.id}/done" style="margin:0"><button class="btn sm" type="submit">${icon('check', 15)} Mark Done</button></form>
+      <form method="post" action="/followups/${f.id}/reschedule" class="rowflex" style="margin:0"><input type="date" name="date" required style="min-height:38px;max-width:170px" aria-label="Reschedule date"><button class="btn sm ghost" type="submit">Reschedule</button></form>
+    </div></div>`).join('')}</div></div>`).join('')
+    : `<div class="card flush">${emptyState('followups', emptyCopy[0], emptyCopy[1], '<a class="btn ghost" href="/leads">View Leads</a>')}</div>`}`;
   res.send(page(req, { title: 'Follow-Ups', body, active: 'followups' }));
 });
 
